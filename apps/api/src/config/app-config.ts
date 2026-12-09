@@ -1,0 +1,28 @@
+import { Global, Module } from '@nestjs/common';
+
+/** Injection token for the settings read once from the environment. */
+export const APP_CONFIG = Symbol('APP_CONFIG');
+
+export interface AppConfig {
+  /** Enables the admin-only test hooks and the shared clock offset. Off unless VERIFY_MODE is exactly "true". */
+  verifyMode: boolean;
+  sessionTtlMs: number;
+  /** Set the Secure flag on the session cookie. Needs TLS in front of the api, so it is off for local http. */
+  cookieSecure: boolean;
+}
+
+/** Read settings from the environment. Anything not explicitly enabled stays off. */
+export function loadAppConfig(env: NodeJS.ProcessEnv): AppConfig {
+  return {
+    verifyMode: env.VERIFY_MODE === 'true',
+    sessionTtlMs: 12 * 60 * 60 * 1000,
+    cookieSecure: env.COOKIE_SECURE === 'true',
+  };
+}
+
+@Global()
+@Module({
+  providers: [{ provide: APP_CONFIG, useFactory: (): AppConfig => loadAppConfig(process.env) }],
+  exports: [APP_CONFIG],
+})
+export class ConfigModule {}

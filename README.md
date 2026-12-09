@@ -34,6 +34,13 @@ into the `dv-secrets` Docker volume on first start; nothing secret is in this re
 On the first start the api applies the database migrations and seeds demo data (3 games, 150
 offers in every drop state, both stock types); on later starts both steps are skipped.
 
+## Configuration switches
+
+| Variable | Default | Effect |
+|---|---|---|
+| `VERIFY_MODE` | off in code, `true` in `docker-compose.yml` | Turns on the admin-only `/admin/test/*` hooks the proof tests use (bulk test players, a shared clock offset). Off, those routes return 404 and business time is plain system time. |
+| `COOKIE_SECURE` | off | Adds the `Secure` flag to the session cookie. Set it to `true` when the api sits behind TLS. |
+
 ## Test logins
 
 Local demo accounts, created by the seed. The passwords are set in `docker-compose.yml`

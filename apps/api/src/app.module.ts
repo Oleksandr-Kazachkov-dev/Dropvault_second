@@ -1,7 +1,24 @@
 import { Module } from '@nestjs/common';
+import { APP_FILTER, APP_GUARD, APP_INTERCEPTOR, APP_PIPE } from '@nestjs/core';
+import { AuthModule } from './auth/auth.module.js';
+import { ClockModule } from './clock/clock.module.js';
+import { ConfigModule } from './config/app-config.js';
+import { DatabaseModule } from './db/database.module.js';
 import { HealthController } from './health.controller.js';
+import { ApiExceptionFilter } from './http/api-exception.filter.js';
+import { JsonOnlyGuard } from './http/json-only.guard.js';
+import { ResponseEnvelopeInterceptor } from './http/response-envelope.interceptor.js';
+import { createValidationPipe } from './http/validation.pipe.js';
+import { VerifyModule } from './verify/verify.module.js';
 
 @Module({
+  imports: [ConfigModule, DatabaseModule, ClockModule, AuthModule, VerifyModule],
   controllers: [HealthController],
+  providers: [
+    { provide: APP_GUARD, useClass: JsonOnlyGuard },
+    { provide: APP_FILTER, useClass: ApiExceptionFilter },
+    { provide: APP_INTERCEPTOR, useClass: ResponseEnvelopeInterceptor },
+    { provide: APP_PIPE, useFactory: createValidationPipe },
+  ],
 })
 export class AppModule {}

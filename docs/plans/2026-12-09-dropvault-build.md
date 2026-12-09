@@ -188,7 +188,7 @@ The stack is started with `docker compose up -d --build`, and the browser goes t
 
 - [x] Task 1: Repo foundation and dev stack
 - [x] Task 2: Schema, migrations, seed
-- [ ] Task 3: Clock, auth, roles, verify hooks
+- [x] Task 3: Clock, auth, roles, verify hooks
 - [ ] Task 4: Catalog API with filters, drop state, static cache
 - [ ] Task 5: Inventory, reservations, limits, expiry
 - [ ] Task 6: Payment mock provider
@@ -201,7 +201,7 @@ The stack is started with `docker compose up -d --build`, and the browser goes t
 - [ ] Task 13: Web back office
 - [ ] Task 14: Docs and final verification
 
-**Total Tasks:** 14 | **Completed:** 2 | **Remaining:** 12
+**Total Tasks:** 14 | **Completed:** 3 | **Remaining:** 11
 
 ## Implementation Tasks
 
@@ -317,11 +317,11 @@ The stack is started with `docker compose up -d --build`, and the browser goes t
 
 **Definition of Done:**
 
-- [ ] Correct credentials give 200 and set the cookie. A wrong password gives 401 with a generic message (no "user not found" oracle).
-- [ ] No cookie on `GET /auth/me` gives 401. A player cookie on `GET /admin/test/clock` gives 403. An admin cookie gives 200.
-- [ ] With `VERIFY_MODE=false`, `/admin/test/*` returns 404 even for an admin.
-- [ ] `POST /admin/test/clock/advance {ms: 60000}` makes the next `ClockService.now()` exactly 60 s ahead of system time, within ±1 s.
-- [ ] Verify: `docker compose run --rm --build test npm run test -w apps/api -- test/auth.int.test.ts`
+- [x] Correct credentials give 200 and set the cookie. A wrong password gives 401 with a generic message (no "user not found" oracle).
+- [x] No cookie on `GET /auth/me` gives 401. A player cookie on `GET /admin/test/clock` gives 403. An admin cookie gives 200.
+- [x] With `VERIFY_MODE=false`, `/admin/test/*` returns 404 even for an admin.
+- [x] `POST /admin/test/clock/advance {ms: 60000}` makes the next `ClockService.now()` exactly 60 s ahead of system time, within ±1 s.
+- [x] Verify: `docker compose run --rm --build test npm run test -w apps/api -- test/auth.int.test.ts`
 
 ### Task 4: Catalog API with filters, drop state, static cache
 
