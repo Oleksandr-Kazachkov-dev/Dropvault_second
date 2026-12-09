@@ -78,3 +78,9 @@ Answer at the verification gate after the findings were fixed (the question offe
 | Question | Answer |
 |---|---|
 | All findings of both adversarial reviews are fixed or documented and re-verified. What now? | `Fix the seed deviation` |
+
+Answer at the verification gate after the seed was changed (the question offered Approve, Another adversarial pass, or I will test manually; the owner picked an option, quoted exactly):
+
+| Question | Answer |
+|---|---|
+| The seed now loads its history through InventoryService and everything is re-verified. What now? | `Approve (Recommended)` |
