@@ -43,6 +43,9 @@ offers in every drop state, both stock types); on later starts both steps are sk
 | `REDIS_URL` | unset in code, set in `docker-compose.yml` | Redis for the catalog cache (static offer fields only, 60 s). Unset or unreachable, the catalog reads PostgreSQL and stays correct. |
 | `RESERVATION_TTL_SECONDS` | `420` | How long a reservation holds stock (7 minutes). Whole seconds, at least 1. Fixed when the hold is made; never extended. |
 | `SWEEP_INTERVAL_MS` | `5000` | How often each api instance releases due holds. `0` turns the timer off; due holds are still released when a reserve or a read touches them. |
+| `WEBHOOK_SECRET_FILE` | unset in code, set in `docker-compose.yml` | File holding the webhook signing secret (shared with the payment mock). Unset, every webhook is refused with 401. |
+| `PAYMENT_PROVIDER_URL` | unset in code, set in `docker-compose.yml` | Where the api registers payments (the payment mock). Unset or unreachable, checkout answers 502 and the hold keeps running. |
+| `WEB_PUBLIC_URL` | unset in code, set in `docker-compose.yml` | Public address of the web app; the provider sends the buyer back to `<WEB_PUBLIC_URL>/checkout/return?payment=<id>`. |
 
 ## Payment mock
 
@@ -56,6 +59,12 @@ confirms anything, only the webhook does.
 - **Retries:** a non-2xx answer is retried 3 times after 1, 2 and 4 seconds, with the same event.
 - **Control routes** (`POST /control/payments/:id/deliver`, only when `VERIFY_MODE=true`): send chosen events for a registered payment, each with `repeat` (1-10) and `delayMs` (up to 60000), optionally `parallel`. Events go out in the order of their delays, so a late success can arrive after a failed. The proof tests and demos use this; the api still verifies and validates every event.
 - **Limit:** payments are kept in memory, so restarting the mock forgets pending payments.
+
+What the api does with those events is written in `DECISIONS.md` (decisions 4 and 5): the signature is
+checked before anything else, each event id is applied once however often it is delivered, `succeeded` and
+`refund_required` are final, and a success that arrives after the hold expired creates no order and moves no
+stock. The mock has no refund operation, so a late payment is only marked `refund_required`; nothing returns the
+money.
 
 ## Test logins
 

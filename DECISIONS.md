@@ -136,11 +136,105 @@ the code marks this as a shortcut and says to bound it per request if a drop eve
 
 ## 4. Webhook handling
 
-Not written yet (Task 7).
+**Question.** The browser says "paid"; the payment provider says "paid" a second later, maybe three times, maybe
+after "failed". Which of them confirms a purchase, and how do we make duplicates, reordering and forgery harmless?
+
+**Options considered**
+
+| Option | For | Against |
+|---|---|---|
+| Trust the browser redirect or a client-sent status | Instant feedback | Anyone can send it; invariant 7 forbids it |
+| Verify the signature, then process the event synchronously in one transaction | Atomic with stock and order; no extra moving parts | The provider's request waits for the transaction |
+| Verify, enqueue, process in a worker | Fast acknowledgement under a burst | A queue to run; a lost or stuck message is a paid order that never appears |
+| De-duplicate by event id in Redis | Fast | Redis can be empty or restarted, and correctness must not depend on it |
+| De-duplicate by event id in PostgreSQL (`webhook_events.event_id` primary key) | Survives restarts; the same transaction that applies the event stores it | One more write per event |
+
+**Choice: verify the signature first, then apply the event in one transaction, de-duplicated by a primary key.**
+
+- **The only confirmation is a verified webhook.** `POST /webhooks/payment` has no session. The redirect page may
+  poll `GET /payments/:id`, which only reads.
+- **Signature before anything else.** A guard reads the raw bytes of the request (Nest `rawBody: true`) and checks
+  `DropVault-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256(secret, "<t>.<raw body>")>` with a constant-time
+  comparison. `t` must be within 300 seconds of real time in either direction (`ClockService.systemNow()`, which
+  the verify-mode clock offset never shifts). A missing, malformed, tampered, wrongly signed or stale request gets
+  `401 INVALID_SIGNATURE` and touches no table. With no secret configured every webhook is refused.
+- **Then validation.** Only after the signature: the body must have exactly `eventId`, `paymentId`, `type`
+  (`payment.succeeded` or `payment.failed`), `amountCents`, `currency`, `occurredAt`; anything else is `400`.
+  An unknown payment is `404`.
+- **Each event id is handled once.** The transaction starts with `INSERT INTO webhook_events ... ON CONFLICT
+  (event_id) DO NOTHING`. If the row exists, this is a redelivery: `delivery_count` goes up and the answer is
+  `200` with nothing else changed. Concurrent copies queue on that row. The same event id for a different payment
+  is refused (`409 EVENT_ID_REUSED`) and not counted.
+- **Amount and currency must match the payment we stored.** If they do not, the event is recorded with outcome
+  `mismatch`, nothing else changes, and the answer is still `200` so the provider stops retrying. The row is the
+  evidence for an operator.
+- **Locks, in the order of decision 2:** the event row, then the reservation (`FOR UPDATE`), then through the
+  inventory module the `offers` row and the `units` rows, then the payment row, then the order and receipt
+  inserts. The reservation row lock is what makes the expiry sweeper, checkout and every webhook of one hold take
+  turns.
+- **Transitions** are a pure function, `nextPaymentState(current, event, holdActive)`:
+
+| Current | `payment.succeeded` | `payment.failed` |
+|---|---|---|
+| `pending` | hold active: `succeeded`, sell the units, create order and receipt. Hold not active: `refund_required` (decision 5) | `failed` |
+| `failed` | same as `pending` (the buyer may pay again while the hold lasts) | ignored |
+| `succeeded` | ignored | ignored |
+| `refund_required` | ignored | ignored |
+
+  `succeeded` and `refund_required` are final, so a `failed` that arrives after a success, or a second success,
+  changes nothing. The payment row is updated only `WHERE status = <the status just read>`, and `orders` has
+  `UNIQUE (payment_id)` and `UNIQUE (reservation_id)`, so even a bug above cannot make a second order.
+- **Checkout** (`POST /reservations/:id/checkout`, player only) locks the buyer's own active, not-yet-due hold,
+  inserts one `pending` payment per reservation (`ON CONFLICT (reservation_id) DO NOTHING`, so asking again returns
+  the same payment), commits, and only then calls the provider (5 second timeout). If the provider fails the
+  answer is `502 PAYMENT_PROVIDER_UNAVAILABLE`, the payment stays pending, the hold keeps running and a retry reuses
+  it. The amount is `quantity x price_cents` in USD, taken from the database, never from the client.
+- **Answers:** `200` for every event that was understood, including ignored and mismatched ones; `401`, `400`,
+  `404`, `409` as above. An unexpected error is `500`, and the provider's retry is safe because of the event key.
+
+**Trade-off accepted.** The provider's request is held open for the length of the transaction, which is short but
+not zero; a provider with a tight timeout during a burst will retry, and the retries are free. A queue in front of
+the handler would absorb bursts better; it is not built. "Failed" is not final in this contract, which assumes the
+provider lets one payment be retried; if a real provider issued a new payment per attempt, the `failed` row would
+simply stay final.
 
 ## 5. Late payment
 
-Not written yet (Task 7).
+**Question.** What happens when a success arrives after the hold has expired, and the stock may already have been
+given to someone else?
+
+**Options considered**
+
+| Option | For | Against |
+|---|---|---|
+| Honour it if the units happen to be free | The buyer gets what they paid for | Makes expiry a suggestion; invariant 9 forbids re-taking released stock, and it is racy with the next buyer |
+| Extend the hold while a payment is in flight | No late payments | The brief says holds are never extended, and a slow provider would hold stock hostage |
+| Honour it by taking any other free unit | Often works | Not what was reserved; for numbered stock it is a different item |
+| Record it as `refund_required`: no order, no stock change, visible to the buyer and to staff | Stock stays correct; nothing is invented | Someone has to return the money |
+| Refund automatically through the provider | Closes the loop | The mock provider has no refund call, so this would be a claim without behaviour |
+
+**Choice: `refund_required`. The units are never re-taken, and no refund is claimed.**
+
+- **What "late" means.** A success is late when the hold is not active at the moment the event is applied: it
+  has expired and been released already, or it is due but nobody released it yet, or it is due exactly now (the
+  boundary of decision 3: active at `expires_at - 1 ms`, due at `expires_at`).
+- **What happens.** The payment goes to `refund_required`, the event is recorded with outcome `refund_required`,
+  no order or receipt is created, and no counter or unit moves. If the hold was due but not yet released, the
+  webhook releases it itself under the reservation lock, once, in the same transaction; the sweeper then finds it
+  already `expired` and does nothing. A success after an earlier `failed` is late in the same way.
+- **Races.** The sweeper and a webhook for the same hold take turns on the reservation row. Exactly one wins: an
+  order and a sale, or a release and `refund_required`. Never both (proof test in `payments.int.test.ts`, 50 races).
+- **A hold made before the drop ended** and paid after `ends_at` is still honoured, because it keeps its full time
+  to live (decision 3). Only holds past `expires_at` are late.
+- **What the buyer can see.** `GET /payments/:id` returns `refund_required` and no `orderId` or `receiptId`.
+- **What is not done.** This system does not move money. The mock provider has no refund operation, so nothing is
+  refunded; `refund_required` is only a durable, queryable mark on the payment and its event. Before production: a
+  refund call to the provider with an idempotency key triggered from this state, an alert on every new
+  `refund_required`, and a queue for staff to work through them.
+
+**Trade-off accepted.** A buyer who pays at the last second can lose both the purchase and, until staff act, the
+money's availability. That is the price of exact expiry: stock is never oversold and a released unit is never taken
+back. Keeping the hold long enough for a normal payment is what the 7 minutes are for.
 
 ## 6. Caching
 

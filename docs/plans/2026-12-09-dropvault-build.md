@@ -192,7 +192,7 @@ The stack is started with `docker compose up -d --build`, and the browser goes t
 - [x] Task 4: Catalog API with filters, drop state, static cache
 - [x] Task 5: Inventory, reservations, limits, expiry
 - [x] Task 6: Payment mock provider
-- [ ] Task 7: Checkout, webhooks, payment state machine, orders, receipts
+- [x] Task 7: Checkout, webhooks, payment state machine, orders, receipts
 - [ ] Task 8: Gifts, claim links, My purchases
 - [ ] Task 9: Back-office API
 - [ ] Task 10: Four proof tests and the verify skill
@@ -201,7 +201,7 @@ The stack is started with `docker compose up -d --build`, and the browser goes t
 - [ ] Task 13: Web back office
 - [ ] Task 14: Docs and final verification
 
-**Total Tasks:** 14 | **Completed:** 6 | **Remaining:** 8
+**Total Tasks:** 14 | **Completed:** 7 | **Remaining:** 7
 
 ## Implementation Tasks
 
@@ -497,14 +497,19 @@ The stack is started with `docker compose up -d --build`, and the browser goes t
 
 **Definition of Done:**
 
-- [ ] The same signed succeeded event 3× (sequential and concurrent), then a failed event, gives 1 order, payment `succeeded`, offer `sold` +n and `reserved` −n, and the event row's `delivery_count=3`.
-- [ ] Two different succeeded event IDs for one payment give 1 order. Failed then succeeded while the hold is active gives 1 order. Failed then succeeded after expiry gives `refund_required` with unchanged counters.
-- [ ] Succeeded at `expires_at` exactly (FakeClock) gives `refund_required`, and the units are released exactly once.
-- [ ] An unsigned body, a tampered body, a wrong secret or a stale timestamp (>300 s) gives 401, and row counts in every table are unchanged.
-- [ ] Racing the expiry sweeper against a succeeded webhook for the same hold 50× gives either 1 order or `refund_required`, never both and never negative counters.
-- [ ] A validly signed event with a new event ID but an `amountCents` or `currency` that differs from the stored payment leaves the payment status and offer counters unchanged, creates no order, and records `webhook_events.outcome = 'mismatch'`.
-- [ ] Hold kept past the drop end (owner decision 6), with FakeClock: reserve at `ends_at − 1 s`, move now past `ends_at` (the offer state is `ended`) but before the hold's `expires_at`. `POST /reservations/:id/checkout` still returns 201, and a succeeded webhook still sells the held units and creates 1 order. A new reserve on the same offer at that time gets `DROP_ENDED`.
-- [ ] Verify: `docker compose run --rm --build test npm run test -w apps/api -- test/payments.int.test.ts test/payment-state.test.ts`
+- [x] The same signed succeeded event 3× (sequential and concurrent), then a failed event, gives 1 order, payment `succeeded`, offer `sold` +n and `reserved` −n, and the event row's `delivery_count=3`.
+- [x] Two different succeeded event IDs for one payment give 1 order. Failed then succeeded while the hold is active gives 1 order. Failed then succeeded after expiry gives `refund_required` with unchanged counters.
+- [x] Succeeded at `expires_at` exactly (FakeClock) gives `refund_required`, and the units are released exactly once.
+- [x] An unsigned body, a tampered body, a wrong secret or a stale timestamp (>300 s) gives 401, and row counts in every table are unchanged.
+- [x] Racing the expiry sweeper against a succeeded webhook for the same hold 50× gives either 1 order or `refund_required`, never both and never negative counters.
+- [x] A validly signed event with a new event ID but an `amountCents` or `currency` that differs from the stored payment leaves the payment status and offer counters unchanged, creates no order, and records `webhook_events.outcome = 'mismatch'`.
+- [x] Hold kept past the drop end (owner decision 6), with FakeClock: reserve at `ends_at − 1 s`, move now past `ends_at` (the offer state is `ended`) but before the hold's `expires_at`. `POST /reservations/:id/checkout` still returns 201, and a succeeded webhook still sells the held units and creates 1 order. A new reserve on the same offer at that time gets `DROP_ENDED`.
+- [x] Verify: `docker compose run --rm --build test npm run test -w apps/api -- test/payments.int.test.ts test/payment-state.test.ts`
+- Deviations from the Key Decisions: the webhook transaction (event row, reservation lock, transition, `sell`, order, receipt) lives in `payments/webhook.service.ts`; `payments.service.ts` holds only checkout and the buyer's read, so **Task 8 adds the gift row in `webhook.service.ts` `createOrder`, not in `payments.service.ts`**. Also added: `payments/dto.ts` (webhook body, validated only after the signature), `payments/payments.module.ts`, `WEBHOOK_SECRET_FILE` / `PAYMENT_PROVIDER_URL` / `WEB_PUBLIC_URL` in `AppConfig` (compose already set them), `InventoryService.sell`, and a shared `apps/api/test/support/world.ts` (app + fake clock + players + offers) that Tasks 8, 9 and 10 reuse. One extra rule: the same event id sent for a different payment is `409 EVENT_ID_REUSED` and is not counted as a redelivery. A mismatch is decided before the state machine, so a mismatching event on a final payment is recorded `mismatch`, not `ignored`. Checkout asked again returns the same payment and calls the provider again (the mock treats a repeat registration as the same payment). The player and back-office messages for a late payment belong to Tasks 12 and 13; the api returns `refund_required`.
+- Verified by mutation (each failed a named test at the mutated behaviour, then restored byte for byte with `cmp`): signature guard bypass, timestamp tolerance, amount/currency check, event-id/payment link, `ON CONFLICT` on the event row, expiry boundary in the webhook (`>=`) and in checkout (`<`), release of a due hold inside the webhook, terminal `succeeded` state, reservation `FOR UPDATE` in the webhook transaction, `sell` of the serials, checkout buyer check, payment read ownership, provider call inside the checkout transaction. **Not independently proven:** the checkout `FOR UPDATE` and the conditional `AND status = <current>` on the payment update. Both are defence in depth under the webhook's reservation lock, and a payment created for a due hold ends as `refund_required` anyway.
+- Two weak tests were found by the mutation runs and fixed, not by reading them: (1) the 50-race test passed even with `sell` broken, because the in-process sweeper always won (the webhook needs an HTTP hop first), so the "order wins" branch never ran; it now starts the sweeper 0 to 9 ms after the webhook (measured 41 orders to 9 refunds at 1.5 ms steps) and fails when the reservation lock is removed. (2) The "no transaction open while the provider is called" check looked only at the last provider call, so a mutant that called it inside the transaction and again after commit passed; it now asserts the single call saw none. Candidate for the "Claude was wrong" case in Task 14.
+- Live check on the compose stack (api and payment-mock rebuilt): reserve 2, checkout (`payUrl` on the mock), an unsigned webhook gets 401 and the payment stays pending, then the mock delivered succeeded ×3 and a late failed, all answered 200; the buyer sees `succeeded` with an order and a 22-character receipt id, another player gets 404, counters went `reserved 2 → 0`, `sold 0 → 2`, a second checkout is `409 RESERVATION_ALREADY_PAID`, and Postgres shows `delivery_count 3 / applied`, the failed as `ignored`, and one order.
+- Results (fresh): typecheck 0, lint 0, api 60 tests (payments file repeated 3× green), payment-mock 8 tests.
 
 ### Task 8: Gifts, claim links, My purchases
 
@@ -516,7 +521,7 @@ The stack is started with `docker compose up -d --build`, and the browser goes t
 **Files:**
 
 - Create: `apps/api/src/purchases/purchases.controller.ts`, `apps/api/src/purchases/purchases.service.ts`, `apps/api/src/gifts/gifts.controller.ts`, `apps/api/src/gifts/gifts.service.ts`, `apps/api/src/gifts/mailer.ts`
-- Modify: `apps/api/src/payments/payments.service.ts` (create the gift row in the confirm transaction, send mail after commit)
+- Modify: `apps/api/src/payments/webhook.service.ts` (`createOrder`: create the gift row in the confirm transaction; the mail is sent after the transaction commits, from `apply`), `apps/api/src/payments/payments.module.ts` (import the gifts module)
 - Test: `apps/api/test/purchases-gifts.int.test.ts`
 
 **Key Decisions / Notes:**

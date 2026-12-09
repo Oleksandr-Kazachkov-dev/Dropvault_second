@@ -73,6 +73,23 @@ export class InventoryService {
     );
   }
 
+  /**
+   * Turn a hold into a sale after a verified payment: `reserved` goes down and `sold` up by the same amount, and the
+   * held serials become sold. The caller makes sure the hold is live and sells it only once.
+   */
+  async sell(client: PoolClient, held: HeldReservation, now: Date): Promise<void> {
+    const offer = await client.query<{ stock_type: StockType }>(
+      'UPDATE offers SET reserved = reserved - $2::int, sold = sold + $2::int, updated_at = $3::timestamptz WHERE id = $1::uuid RETURNING stock_type',
+      [held.offerId, held.quantity, now.toISOString()],
+    );
+    const units = await client.query(
+      `UPDATE units SET status = 'sold', updated_at = $2::timestamptz WHERE reservation_id = $1::uuid AND status = 'reserved'`,
+      [held.id, now.toISOString()],
+    );
+    // A numbered hold must own exactly its quantity of serials; anything else means the counters have drifted.
+    if (offer.rows[0]?.stock_type === 'numbered' && units.rowCount !== held.quantity) throw new Error(`Reservation ${held.id} holds ${units.rowCount} serials, expected ${held.quantity}`);
+  }
+
   /** Raise `reserved` in one statement that checks the window and the free stock. The CHECK constraint on offers backs it up. */
   private async holdCounters(client: PoolClient, offerId: string, quantity: number, stockType: StockType, now: Date): Promise<void> {
     const updated = await client.query(

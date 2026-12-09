@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { Global, Module } from '@nestjs/common';
 
 /** Injection token for the settings read once from the environment. */
@@ -15,7 +16,24 @@ export interface AppConfig {
   reservationTtlMs: number;
   /** How often each api instance releases due holds. 0 turns the background sweep off (lazy expiry still runs). */
   sweepIntervalMs: number;
+  /** Shared secret that signs payment webhooks. Without it every webhook is refused. Never logged or returned. */
+  webhookSecret: string | undefined;
+  /** Where the api reaches the payment provider, server to server. Without it checkout answers 502. */
+  paymentProviderUrl: string | undefined;
+  /** The public address of the web app, used to build the return link after payment. */
+  webPublicUrl: string | undefined;
 }
+
+/** The trimmed contents of the file named by `name`, or undefined when the variable is unset. A named but unreadable or empty file stops startup. */
+function readSecretFile(env: NodeJS.ProcessEnv, name: string): string | undefined {
+  const path = env[name];
+  if (!path) return undefined;
+  const value = readFileSync(path, 'utf8').trim();
+  if (!value) throw new Error(`${name} points at an empty file`);
+  return value;
+}
+
+const withoutTrailingSlash = (value: string | undefined): string | undefined => (value ? value.replace(/\/+$/, '') : undefined);
 
 /** A whole number at or above `min`, or `fallback` when the variable is unset. A bad value stops startup instead of being guessed. */
 function readInteger(env: NodeJS.ProcessEnv, name: string, fallback: number, min: number): number {
@@ -35,6 +53,9 @@ export function loadAppConfig(env: NodeJS.ProcessEnv): AppConfig {
     redisUrl: env.REDIS_URL || undefined,
     reservationTtlMs: readInteger(env, 'RESERVATION_TTL_SECONDS', 420, 1) * 1000,
     sweepIntervalMs: readInteger(env, 'SWEEP_INTERVAL_MS', 5000, 0),
+    webhookSecret: readSecretFile(env, 'WEBHOOK_SECRET_FILE'),
+    paymentProviderUrl: withoutTrailingSlash(env.PAYMENT_PROVIDER_URL),
+    webPublicUrl: withoutTrailingSlash(env.WEB_PUBLIC_URL),
   };
 }
 
