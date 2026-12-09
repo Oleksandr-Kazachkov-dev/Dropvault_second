@@ -82,6 +82,10 @@ describe('schema, migrations and seed', () => {
     );
     expect(wrongSales.rowCount).toBe(0);
 
+    // The seed buys through the inventory module (hold, then sell), so a finished seed holds nothing.
+    expect(await count(pool, 'SELECT count(*) AS n FROM offers WHERE reserved <> 0')).toBe(0);
+    expect(await count(pool, `SELECT count(*) AS n FROM units WHERE status = 'reserved'`)).toBe(0);
+
     const unbackedOrders = await pool.query(
       `SELECT r.id FROM orders r
        LEFT JOIN payments p ON p.id = r.payment_id AND p.status = 'succeeded'

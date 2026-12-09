@@ -30,8 +30,8 @@ pooled and numbered stock?
 - `reservations` is the ledger of holds: buyer, recipient, quantity (1 to 10), status
   `active | confirmed | expired`, `expires_at`. A sold serial keeps its `reservation_id`, so every sold unit
   traces to the purchase that took it.
-- The counters and the unit rows of one offer change in the same transaction, and at runtime only inside the
-  inventory module (the one-time seed script loads its starting `sold` counters directly; see decision 2 for how).
+- The counters and the unit rows of one offer change in the same transaction, and only inside the inventory
+  module. The seed script's starting history goes through that module too (decision 2).
 - **Creating a drop** (back office, admin role only) is one transaction: the offer row with its starting
   `stock`, then `InventoryService.createStock`, which creates serials 1..n as `free` for a numbered offer. The
   client cannot send `reserved` or `sold`; they start at zero. A failure in either step leaves no offer, so
@@ -82,8 +82,15 @@ per-recipient limit, when requests arrive in parallel and several api instances 
   is refused with `LIMIT_EXCEEDED`; retrying a moment later succeeds. The webhook does not take this advisory lock,
   which keeps waiting off the hot path and leaves the lock order below unchanged.
 - **Stock writes live in one module** (`apps/api/src/inventory`). Reservation code decides, inventory code writes.
-  At runtime nothing else changes the counters or a unit's status; only the one-time seed script inserts its
-  starting rows directly.
+  Nothing else changes the counters or a unit's status, the seed script included: it inserts the offers with
+  `sold = 0`, creates the serials with `createStock`, then replays each of its 477 historical purchases through
+  `holdPooled` or `holdSerials` and `sell`, using that purchase's own hold and confirmation times as the clock.
+  The history therefore contains only states a request could produce, and the database checks still back it up.
+  A test (`inventory-boundary.test.ts`) scans `apps/api/src` and fails when a file outside `inventory` writes
+  `sold`, `reserved` or the units table; it is a text-pattern scan, so it would not see SQL built by joining
+  strings. The accepted cost is one hold and one sell call per historical purchase instead of a few bulk
+  statements; the seed test, which seeds the full catalog, still finishes in about a second. (An earlier version
+  of the seed loaded the `sold` counters directly; the owner asked for this change.)
 
 **One lock order, everywhere.** Every transaction takes locks in this order and skips the ones it does not need:
 

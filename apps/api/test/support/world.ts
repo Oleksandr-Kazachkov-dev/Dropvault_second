@@ -7,7 +7,7 @@ import { ClockService } from '../../src/clock/clock.service.js';
 import { APP_CONFIG, type AppConfig, loadAppConfig } from '../../src/config/app-config.js';
 import { migrateUp } from '../../src/db/migrate.js';
 import { seedIfEmpty } from '../../src/db/seed.js';
-import { insertUnits } from '../../src/inventory/create-stock.js';
+import { InventoryService } from '../../src/inventory/inventory.service.js';
 import { FakeClock } from './fake-clock.js';
 import { createTestPool, resetDatabase } from './test-db.js';
 
@@ -124,9 +124,7 @@ export async function startWorld(config: Partial<AppConfig> = {}, overrides: Pro
         [game, options.stockType, options.stock, options.limit, (options.opensAt ?? at(-HOUR)).toISOString(), (options.endsAt ?? at(24 * HOUR)).toISOString(), NOW.toISOString(), options.priceCents ?? 1000],
       );
       const id = created.rows[0]?.id as string;
-      if (options.stockType === 'numbered') {
-        await insertUnits(pool, Array.from({ length: options.stock }, (_, index) => ({ offerId: id, serial: index + 1, soldReservationId: null })), NOW);
-      }
+      await new InventoryService().createStock(pool, { offerId: id, stockType: options.stockType, quantity: options.stock }, NOW);
       return id;
     },
 

@@ -94,7 +94,7 @@ export class InventoryService {
    * Create the stock of a new offer whose row (with its `stock` count) the caller inserted in this transaction.
    * A numbered offer gets serials 1..quantity, all free. A pooled offer is only that counter, so there is nothing to create.
    */
-  async createStock(client: PoolClient, offer: { offerId: string; stockType: StockType; quantity: number }, now: Date): Promise<void> {
+  async createStock(client: Pick<PoolClient, 'query'>, offer: { offerId: string; stockType: StockType; quantity: number }, now: Date): Promise<void> {
     if (offer.stockType !== 'numbered') return;
     await client.query(
       `INSERT INTO units (offer_id, serial, status, reservation_id, updated_at)

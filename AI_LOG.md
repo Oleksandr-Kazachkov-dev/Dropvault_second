@@ -72,3 +72,9 @@ Message after the first adversarial review report (free text, quoted exactly):
 ~~~~
 fix the findings
 ~~~~
+
+Answer at the verification gate after the findings were fixed (the question offered Approve, Fix the seed deviation, Another adversarial pass, or I will test manually; the owner picked an option, quoted exactly):
+
+| Question | Answer |
+|---|---|
+| All findings of both adversarial reviews are fixed or documented and re-verified. What now? | `Fix the seed deviation` |

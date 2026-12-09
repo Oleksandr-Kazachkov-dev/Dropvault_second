@@ -5,7 +5,7 @@ Author: sashacazachcov91@gmail.com
 Agent: Claude Code
 Status: COMPLETE
 Approved: Yes
-Iterations: 1
+Iterations: 2
 Worktree: No
 Type: Feature
 
@@ -201,8 +201,9 @@ The stack is started with `docker compose up -d --build`, and the browser goes t
 - [x] Task 13: Web back office
 - [x] Task 14: Docs and final verification
 - [x] Task 15: Fix the findings of the adversarial review
+- [x] Task 16: Seed loads its history through InventoryService (invariant 3)
 
-**Total Tasks:** 15 | **Completed:** 15 | **Remaining:** 0
+**Total Tasks:** 16 | **Completed:** 16 | **Remaining:** 0
 
 ## Implementation Tasks
 
@@ -834,6 +835,32 @@ Added in verify iteration 1. The owner started an adversarial review at the veri
 - [x] Pass 2 findings checked one by one: see the list above (fixed with a test or a measured check, or recorded with the reason it was not).
 - [x] Full re-verification on the fixed code: typecheck 0, lint 0, build 0, api 77 tests in 10 files and payment-mock 8 tests, proofs 3 times in a row (all four proofs each time, proof 3 now `[3a]` and `[3b]`), browser drivers 138 of 138 plus the targeted pass 2 checks (9 of 9), and the changes review of this diff (`changes-review` sub-agent, agent mode, staged `git diff HEAD`, 24 files): compliance high, quality high, goal achieved, 9 of 10 truths verified, no must-fix or should-fix finding; the one open truth and the one suggestion were this same line, which the fresh runs above close.
 
+### Task 16: Seed loads its history through InventoryService (invariant 3)
+
+Added in verify iteration 2. After Task 15 the owner was asked at the verify gate and chose "Fix the seed deviation" (in `AI_LOG.md`). The deviation is the one in the `SHORTCUT:` comment of `apps/api/src/db/seed.ts`: the seed bulk-loads the `sold` counters of 150 offers directly, so a file outside `apps/api/src/inventory` writes a stock counter (CLAUDE.md invariant 3).
+
+**Objective:** no file outside the inventory module writes `offers.sold`, `offers.reserved` or `units`, the seed included, and a test fails if one does.
+
+**Approach:** the seed inserts every offer with `sold = 0`, inserts each historical reservation as `confirmed` (with its payment, event, order and receipt, as now), creates the serials of numbered offers with `InventoryService.createStock`, and then for each sale calls the same `holdPooled` / `holdSerials` and `sell` that live traffic uses, passing the sale's own held and confirmed times as `now`. The history can therefore only contain states the inventory code can produce, and the database checks still back it up.
+**Alternative considered:** a bulk `loadHistory` method inside `InventoryService` (a handful of statements instead of about 1,700). Rejected: it is a second way to move the counters that no request ever runs, and only the seed would call it. **Accepted trade-off:** about 1,700 more round trips in every seed (measured below), which every integration test file pays once in its setup.
+
+**Files:**
+
+- Modify: `apps/api/src/db/seed.ts`, `apps/api/src/inventory/inventory.service.ts` (`createStock` takes anything with a `query` method, so a test can pass a pool), `apps/api/test/schema.int.test.ts`, `apps/api/test/support/world.ts` and `apps/api/test/reservations.int.test.ts` (their offer fixtures call `createStock`), `DECISIONS.md`, `AI_LOG.md`, this plan.
+- Create: `apps/api/test/inventory-boundary.test.ts` (a source scan, no database).
+- Delete: `apps/api/src/inventory/create-stock.ts` (`insertUnits`). The seed was its only production caller and the two test fixtures always passed `soldReservationId: null`, which is what `createStock` does, so it would have been test-only code inside the inventory module.
+
+**Definition of Done:**
+
+- [x] RED: `inventory-boundary.test.ts` failed on the old seed with exactly one offender, `db/seed.ts: a column list entry for sold or reserved`.
+- [x] GREEN: the boundary test and `schema.int.test.ts` (5 of 5) pass on the new seed. The consistency test gained two assertions: no offer has `reserved <> 0` and no unit is `reserved` after seeding. A third planned assertion (sold serials equal `sold`) was dropped as redundant: `sell` already throws when a numbered hold's serial count is wrong, and the existing `wrongSales` check catches a missing sale.
+- [x] The boundary test was seen failing with a throwaway file that wrote stock in all four ways it knows (4 offenders named); the file was deleted.
+- [x] The new assertions were seen failing with the replay holding the first pooled sale a second time (`expected 1 to be 0`, the seed itself still ran); `seed.ts` was restored and `cmp` reports it identical.
+- [x] `DECISIONS.md` (decision 1 and decision 2 lines about the seed) and the `SHORTCUT:` marker are corrected in the same change.
+- [x] Typecheck 0 and lint 0 (all workspaces), the full suite on real PostgreSQL (api 78 tests in 11 files, payment mock 8), the api image rebuilt (compose build exit 0), and the proofs pass (6 tests, `[3a]` and `[3b]` included; once, not three times, since the seed is the only runtime-relevant change and the proofs create their own offers).
+- [x] The compiled entry point `node dist/db/seed.js` on a scratch database inside the project's db container (created, migrated, seeded, dropped): 1.1 s wall-clock including container exec and 7 password hashes; 150 offers, stock 86,480, 477 orders, 1,190 units sold across offers, 1,858 serials (290 sold, 0 reserved, 1,568 free). The dev database's seeded offers show the same figures except 2 orders and 4 units that browser runs bought later (checked with a query for orders whose payment has no `evt_seed_` event).
+- [x] Changes review of this diff (`changes-review` sub-agent, agent mode, staged `git diff HEAD`, 10 files): compliance high, quality high, goal achieved, 7 of 7 truths verified, no must-fix or should-fix finding. Its one suggestion (the boundary test is a text-pattern scan, not an AST check) is the limit `DECISIONS.md` already states; no action.
+
 ## E2E Results
 
 Fresh run in the verify phase on the rebuilt dev stack (web bundle `index-D6cddwlq.js`, api and payment mock recreated from the committed code, `/admin/payments` answering 200 / 403 / 401 for admin / player / anonymous). Browser: headless system Chrome driven by playwright-core (tiers 1 and 2 of the browser chain were unavailable: no Chrome extension, and the DevTools MCP profile is held by a Chrome this session does not own, which was left alone). Every UI result is compared with the API, the mail catcher or a QR decode, not with the page alone.
@@ -855,6 +882,8 @@ Design Notes: `impeccable` is not installed, so the design-quality detector was 
 **Automated checks (fresh, on the final code):** typecheck 0, lint 0, build 0, api 71 tests in 10 files and payment-mock 8 tests all passing, proof suite passing again after the last change (and three runs in a row before it). Browser: 138 of 138 checks across TS-001 to TS-007.
 
 **Iteration 2 (after the owner's adversarial review and "fix the findings"; Task 15):** typecheck 0, lint 0, build 0; api 77 tests in 10 files and payment-mock 8 tests passing; the proof suite 3 times in a row (all four proofs each time, with proof 3 as `[3a]` and `[3b]`); browser drivers 138 of 138 (34 + 69 + 35) plus 9 targeted checks for the web and nginx fixes, including a control that fails when the guard is removed; the own-KPI queries on the dev database return 0, 0, 0 and 0 offers over stock. The stack was rebuilt from the final code (`docker compose up -d --build`). Changes review of the staged diff (24 files): compliance high, quality high, goal achieved, no must-fix or should-fix finding. **Not verified in this iteration:** anything under load (no load test was run), the login flood and Redis key growth from pass 2 (reasoned, not run), and the timing of the login path (no timing test; one scrypt on every path follows from the code).
+
+**Iteration 2, Task 16 (the owner chose "Fix the seed deviation" at the gate):** the seed no longer writes stock counters or units; it replays its 477 historical purchases through `InventoryService`. Typecheck 0, lint 0; api 78 tests in 11 files and payment-mock 8 tests passing on real PostgreSQL; the api image rebuilt; the proof suite once (6 tests, `ALL PROOFS PASSED`); the compiled `node dist/db/seed.js` on a scratch database (dropped afterwards) took 1.1 s and gave 150 offers, 477 orders, 1,858 serials (290 sold, 0 reserved), the same as the dev catalog apart from 2 later browser orders; the dev database's four own-KPI queries still return 0. Changes review: compliance high, quality high, goal achieved, no must-fix or should-fix. **Not re-run for this task:** the browser drivers and the web build (nothing under `apps/web` changed), and the proofs three times in a row (run once).
 
 **Changes review of iteration 1 (`changes-review` sub-agent, agent mode, committed range `9e05208..HEAD`, 170 files):** compliance high, quality high, goal achieved, 13 of 16 truths verified, 3 uncertain. One finding, `should_fix`: `seed.ts` writes `sold` counters and sold units directly, outside `InventoryService`, which CLAUDE.md invariant 3 forbids ("no other file changes stock counters or unit status"). **Disposition: confirmed as a real deviation, not fixed in code, flagged for the owner.** The seed bulk-loads about a thousand historical purchase rows in set-based inserts; routing it through `InventoryService` means rewriting it as per-order hold-and-sell calls at past timestamps, which changes inventory write semantics that CLAUDE.md says to confirm with the owner first. What I did instead: the exception is stated openly in `DECISIONS.md` (decisions 1 and 2) and now also in the code as a `SHORTCUT:` marker on `buildRows` naming the ceiling and the trigger (comment only, no behaviour change). The unsafe case is bounded: the seed runs once before any request, and `offers_counters_check` and `units_holder_check` validate every inserted row. The owner's choices are to accept the exception and add a named seed exception to CLAUDE.md (an owner file, not edited here), or to have the seed refactored through `InventoryService`.
 

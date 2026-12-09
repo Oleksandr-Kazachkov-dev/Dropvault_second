@@ -3,7 +3,7 @@ import { pathToFileURL } from 'node:url';
 import type { Pool, PoolClient } from 'pg';
 import { hashPassword } from '../auth/password.js';
 import { systemNow } from '../clock/system-time.js';
-import { insertUnits, type NewUnit } from '../inventory/create-stock.js';
+import { InventoryService } from '../inventory/inventory.service.js';
 import { createPool, loadDbConfig } from './pool.js';
 
 export interface SeedOptions {
@@ -151,6 +151,17 @@ async function insertRows(client: PoolClient, table: string, columns: readonly C
   );
 }
 
+/** One purchase that already happened, replayed through the inventory module once its rows exist. */
+interface SeededSale {
+  offerId: string;
+  reservationId: string;
+  quantity: number;
+  /** The serials this purchase took, or null for a pooled offer. */
+  serials: number[] | null;
+  heldAt: Date;
+  confirmedAt: Date;
+}
+
 interface SeedData {
   users: unknown[][];
   games: unknown[][];
@@ -160,27 +171,23 @@ interface SeedData {
   webhookEvents: unknown[][];
   orders: unknown[][];
   receipts: unknown[][];
-  units: NewUnit[];
+  sales: SeededSale[];
 }
 
 /**
  * Turn the planned offers into rows for every table, including the purchases that explain each sold counter.
- * SHORTCUT: this bulk-loads `sold` counters and sold units directly, outside InventoryService (CLAUDE.md invariant 3).
- * That is safe only because it runs once, before any request, and the database constraints check every inserted row
- * (`offers_counters_check`, `units_holder_check`). Route it through InventoryService if the seed ever has to run
- * against a database that is serving traffic.
+ * The offers start with `sold = 0` and no serials: the counters and serials are written only by `replaySales`,
+ * through InventoryService (CLAUDE.md invariant 3), so nothing in the history is a state a request could not reach.
  */
 function buildRows(offers: readonly PlannedOffer[], gameIds: readonly string[], playerIds: readonly string[], now: Date): Omit<SeedData, 'users' | 'games'> {
-  const data: Omit<SeedData, 'users' | 'games'> = { offers: [], reservations: [], payments: [], webhookEvents: [], orders: [], receipts: [], units: [] };
+  const data: Omit<SeedData, 'users' | 'games'> = { offers: [], reservations: [], payments: [], webhookEvents: [], orders: [], receipts: [], sales: [] };
   const stamp = (date: Date): string => date.toISOString();
 
   offers.forEach((offer, offerIndex) => {
-    const sold = offer.sales.reduce((sum, quantity) => sum + quantity, 0);
-    data.offers.push([offer.id, pick(gameIds, offer.gameIndex), offer.name, offer.category, offer.priceCents, offer.stockType, offer.stock, sold, offer.limit, stamp(offer.opensAt), stamp(offer.endsAt), stamp(now), stamp(now)]);
+    data.offers.push([offer.id, pick(gameIds, offer.gameIndex), offer.name, offer.category, offer.priceCents, offer.stockType, offer.stock, offer.limit, stamp(offer.opensAt), stamp(offer.endsAt), stamp(now), stamp(now)]);
 
     const windowEnd = Math.min(offer.endsAt.getTime(), now.getTime());
     const span = windowEnd - offer.opensAt.getTime();
-    const soldBy = new Map<number, string>();
     let serialCursor = 0;
 
     offer.sales.forEach((quantity, saleIndex) => {
@@ -198,19 +205,32 @@ function buildRows(offers: readonly PlannedOffer[], gameIds: readonly string[], 
       data.orders.push([orderId, paymentId, reservationId, offer.id, buyerId, buyerId, quantity, stamp(confirmedAt), stamp(confirmedAt)]);
       data.receipts.push([randomBytes(16).toString('base64url'), orderId, stamp(confirmedAt)]);
 
+      const serials: number[] | null = offer.stockType === 'numbered' ? [] : null;
       for (let taken = 0; taken < quantity; taken += 1) {
-        soldBy.set(((serialCursor * SERIAL_STRIDE + offerIndex) % offer.stock) + 1, reservationId);
+        serials?.push(((serialCursor * SERIAL_STRIDE + offerIndex) % offer.stock) + 1);
         serialCursor += 1;
       }
+      data.sales.push({ offerId: offer.id, reservationId, quantity, serials, heldAt, confirmedAt });
     });
-
-    if (offer.stockType === 'numbered') {
-      for (let serial = 1; serial <= offer.stock; serial += 1) {
-        data.units.push({ offerId: offer.id, serial, soldReservationId: soldBy.get(serial) ?? null });
-      }
-    }
   });
   return data;
+}
+
+/**
+ * Create the serials of every numbered offer, then buy each seeded sale the way a request does: hold it at the time it
+ * was held and sell it at the time it was confirmed. The reservation rows already exist, as the serials' foreign key needs.
+ * Runs once on an empty database inside the seed transaction, so it takes no locks another request waits on.
+ */
+async function replaySales(client: PoolClient, offers: readonly PlannedOffer[], sales: readonly SeededSale[], now: Date): Promise<void> {
+  const inventory = new InventoryService();
+  for (const offer of offers) {
+    await inventory.createStock(client, { offerId: offer.id, stockType: offer.stockType, quantity: offer.stock }, now);
+  }
+  for (const { offerId, reservationId, quantity, serials, heldAt, confirmedAt } of sales) {
+    if (serials) await inventory.holdSerials(client, { offerId, reservationId, serials }, heldAt);
+    else await inventory.holdPooled(client, { offerId, reservationId, quantity }, heldAt);
+    await inventory.sell(client, { id: reservationId, offerId, quantity }, confirmedAt);
+  }
 }
 
 async function insertSeed(client: PoolClient, options: SeedOptions, hashes: { player: string[]; admin: string }): Promise<void> {
@@ -227,13 +247,13 @@ async function insertSeed(client: PoolClient, options: SeedOptions, hashes: { pl
   ];
   await insertRows(client, 'users', [['id', 'uuid'], ['username', 'text'], ['password_hash', 'text'], ['role', 'text'], ['created_at', 'timestamptz'], ['updated_at', 'timestamptz']], users);
   await insertRows(client, 'games', [['id', 'uuid'], ['slug', 'text'], ['name', 'text'], ['created_at', 'timestamptz'], ['updated_at', 'timestamptz']], GAMES.map((game, index) => [pick(gameIds, index), game.slug, game.name, stamp, stamp]));
-  await insertRows(client, 'offers', [['id', 'uuid'], ['game_id', 'uuid'], ['name', 'text'], ['category', 'text'], ['price_cents', 'int'], ['stock_type', 'text'], ['stock', 'int'], ['sold', 'int'], ['per_player_limit', 'int'], ['opens_at', 'timestamptz'], ['ends_at', 'timestamptz'], ['created_at', 'timestamptz'], ['updated_at', 'timestamptz']], rows.offers);
+  await insertRows(client, 'offers', [['id', 'uuid'], ['game_id', 'uuid'], ['name', 'text'], ['category', 'text'], ['price_cents', 'int'], ['stock_type', 'text'], ['stock', 'int'], ['per_player_limit', 'int'], ['opens_at', 'timestamptz'], ['ends_at', 'timestamptz'], ['created_at', 'timestamptz'], ['updated_at', 'timestamptz']], rows.offers);
   await insertRows(client, 'reservations', [['id', 'uuid'], ['offer_id', 'uuid'], ['buyer_id', 'uuid'], ['recipient_id', 'uuid'], ['quantity', 'int'], ['status', 'text'], ['expires_at', 'timestamptz'], ['created_at', 'timestamptz'], ['updated_at', 'timestamptz']], rows.reservations);
   await insertRows(client, 'payments', [['id', 'uuid'], ['reservation_id', 'uuid'], ['buyer_id', 'uuid'], ['amount_cents', 'int'], ['currency', 'text'], ['status', 'text'], ['created_at', 'timestamptz'], ['updated_at', 'timestamptz']], rows.payments);
   await insertRows(client, 'webhook_events', [['event_id', 'text'], ['payment_id', 'uuid'], ['type', 'text'], ['payload', 'jsonb'], ['delivery_count', 'int'], ['outcome', 'text'], ['first_received_at', 'timestamptz'], ['last_received_at', 'timestamptz']], rows.webhookEvents);
   await insertRows(client, 'orders', [['id', 'uuid'], ['payment_id', 'uuid'], ['reservation_id', 'uuid'], ['offer_id', 'uuid'], ['buyer_id', 'uuid'], ['recipient_id', 'uuid'], ['quantity', 'int'], ['created_at', 'timestamptz'], ['updated_at', 'timestamptz']], rows.orders);
   await insertRows(client, 'receipts', [['id', 'text'], ['order_id', 'uuid'], ['created_at', 'timestamptz']], rows.receipts);
-  await insertUnits(client, rows.units, now);
+  await replaySales(client, offers, rows.sales, now);
 }
 
 /** Insert the demo catalog, players and admin once. Returns `{ seeded: false }` when games already exist. */
