@@ -2,6 +2,8 @@ import Autocomplete from '@mui/material/Autocomplete';
 import MenuItem from '@mui/material/MenuItem';
 import MuiPagination from '@mui/material/Pagination';
 import TextField from '@mui/material/TextField';
+import ToggleButton from '@mui/material/ToggleButton';
+import ToggleButtonGroup from '@mui/material/ToggleButtonGroup';
 import type { ChangeEvent } from 'react';
 
 export interface Option<T extends string> {
@@ -43,6 +45,25 @@ export function TextInput({ label, value, onChange, type = 'text', error, helper
       fullWidth={fullWidth}
       slotProps={{ htmlInput: { min } }}
     />
+  );
+}
+
+/** Exactly one of a few options, all visible. Always has a value; clicking the selected one keeps it. */
+export function Segmented<T extends string>({ label, value, options, onChange, disabled = false }: {
+  label: string;
+  value: T;
+  options: Array<Option<T>>;
+  onChange: (value: T) => void;
+  disabled?: boolean;
+}) {
+  return (
+    <ToggleButtonGroup exclusive aria-label={label} value={value} disabled={disabled} onChange={(_event, next: T | null) => next !== null && onChange(next)}>
+      {options.map((option) => (
+        <ToggleButton key={option.value} value={option.value} sx={{ minHeight: 44, px: 2, textTransform: 'none' }}>
+          {option.label}
+        </ToggleButton>
+      ))}
+    </ToggleButtonGroup>
   );
 }
 

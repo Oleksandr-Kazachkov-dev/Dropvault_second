@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { messageOf } from '../api/client';
 import { useGames, useOffers } from '../api/hooks';
-import type { Offer } from '../api/types';
+import { CATEGORY_LABELS, type Category, type Offer } from '../api/types';
 import { useDebouncedText } from '../hooks/useDebouncedText';
 import {
   Button,
@@ -35,12 +35,7 @@ const PAGE_SIZE = 12;
 /** The query keys the catalog understands. They are the API's own names, so the URL and the API query match. */
 const FILTER_KEYS = ['q', 'games', 'category', 'state', 'priceMin', 'priceMax', 'opensFrom', 'opensTo'] as const;
 
-const CATEGORY_OPTIONS: Array<Option<string>> = [
-  { value: 'currency_pack', label: 'Currency pack' },
-  { value: 'skin', label: 'Skin' },
-  { value: 'bundle', label: 'Bundle' },
-  { value: 'battle_pass', label: 'Battle pass' },
-];
+const CATEGORY_OPTIONS: Array<Option<string>> = (Object.keys(CATEGORY_LABELS) as Category[]).map((value) => ({ value, label: CATEGORY_LABELS[value] }));
 
 /** The URL carries prices in cents (as the API does); the fields show dollars. */
 const centsToDollars = (cents: string): string => (cents === '' ? '' : String(Number(cents) / 100));
@@ -72,7 +67,7 @@ function OfferCard({ offer, skewMs, onElapsed }: { offer: Offer; skewMs: number;
         </Stack>
         <Heading level={3}>{offer.name}</Heading>
         <Stack direction="row" justify="space-between" align="center">
-          <Text small muted>{CATEGORY_OPTIONS.find((option) => option.value === offer.category)?.label ?? offer.category}</Text>
+          <Text small muted>{CATEGORY_LABELS[offer.category]}</Text>
           <Text><Money cents={offer.priceCents} /></Text>
         </Stack>
         <Stack gap={0.5}>
@@ -88,6 +83,9 @@ function OfferCard({ offer, skewMs, onElapsed }: { offer: Offer; skewMs: number;
           ) : (
             <Text small muted><Countdown targetIso={offer.endsAt} skewMs={skewMs} prefix="Ends in" onElapsed={onElapsed} /></Text>
           )}
+        </Stack>
+        <Stack direction="row">
+          <Button variant="secondary" to={`/offers/${offer.id}`} aria-label={`View drop: ${offer.name}`}>View drop</Button>
         </Stack>
       </Stack>
     </Panel>

@@ -4,7 +4,11 @@ import { Route, Routes } from 'react-router-dom';
 import { setUnauthorizedHandler } from '../api/client';
 import { Button, EmptyView, Page } from '../ui';
 import { CatalogPage } from '../pages/CatalogPage';
+import { CheckoutReturnPage } from '../pages/CheckoutReturnPage';
+import { ClaimGiftPage } from '../pages/ClaimGiftPage';
 import { LoginPage } from '../pages/LoginPage';
+import { OfferPage } from '../pages/OfferPage';
+import { PurchasesPage } from '../pages/PurchasesPage';
 import { RequireAuth } from './RequireAuth';
 import { Shell } from './Shell';
 
@@ -31,6 +35,10 @@ export function App() {
       <Route element={<RequireAuth />}>
         <Route element={<Shell />}>
           <Route index element={<CatalogPage />} />
+          <Route path="offers/:id" element={<OfferPage />} />
+          <Route path="checkout/return" element={<CheckoutReturnPage />} />
+          <Route path="purchases" element={<PurchasesPage />} />
+          <Route path="claim/:token" element={<ClaimGiftPage />} />
           <Route path="*" element={<NotFound />} />
         </Route>
       </Route>

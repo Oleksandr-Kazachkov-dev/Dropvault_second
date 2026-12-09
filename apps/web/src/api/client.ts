@@ -15,6 +15,9 @@ const MESSAGES: Record<string, string> = {
   INVALID_CREDENTIALS: 'Wrong username or password.',
   UNAUTHENTICATED: 'Please sign in to continue.',
   FORBIDDEN: 'You do not have access to this page.',
+  GIFT_ALREADY_CLAIMED: 'This link was already used.',
+  GIFT_EXPIRED: 'This link has expired.',
+  GIFT_NOT_FOUND: 'Gift not found.',
   NETWORK: 'Cannot reach the server. Check your connection and try again.',
   INTERNAL_ERROR: 'Something went wrong on our side. Please try again.',
 };

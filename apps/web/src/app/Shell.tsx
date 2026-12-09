@@ -13,9 +13,12 @@ export function Shell() {
       <TopBar
         brand="DropVault"
         nav={
-          <NavItem to="/" end>
-            Catalog
-          </NavItem>
+          <>
+            <NavItem to="/" end>
+              Catalog
+            </NavItem>
+            {user?.role === 'player' ? <NavItem to="/purchases">My purchases</NavItem> : null}
+          </>
         }
         actions={
           <>
