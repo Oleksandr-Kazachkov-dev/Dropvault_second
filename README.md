@@ -7,8 +7,9 @@ link, and a role-protected back office. Built for the AC11 candidate brief with 
 Stack: React + TypeScript (Vite, MUI), NestJS + TypeScript, PostgreSQL, Redis, a fake payment
 provider (`apps/payment-mock`), Mailpit as the local mail catcher.
 
-> Work in progress: this file is completed in the last task of the plan
-> (`docs/plans/2026-12-09-dropvault-build.md`).
+Read next: `DECISIONS.md` (the seven decisions, the written KPIs, the scale write-up, the AI workflow),
+`AI_LOG.md` (the owner's prompts, word for word), `CLAUDE.md` (how Claude was directed) and
+`docs/plans/2026-12-09-dropvault-build.md` (the 14-task plan with the evidence for each task).
 
 ## Run
 
@@ -33,6 +34,14 @@ into the `dv-secrets` Docker volume on first start; nothing secret is in this re
 
 On the first start the api applies the database migrations and seeds demo data (3 games, 150
 offers in every drop state, both stock types); on later starts both steps are skipped.
+
+**Time to first run.** Measured on a fresh `git clone` of the committed repository with the Docker layer cache
+bypassed (`docker compose build --no-cache`, so every `npm ci` and build step ran again): 21 s to build and 17 s
+until every service reported healthy, **38 s in total**. After that the seeded player `alice` could log in, the
+catalog held the 150 seeded offers, and the four proof tests passed against that clean stack. The base images
+(node, postgres, redis, mailpit, nginx) were already on the machine and the connection was fast (275 packages
+downloaded in 5 s), so a machine that has to pull them first, or a slower connection, takes longer; that case was
+not measured.
 
 ## Configuration switches
 
@@ -167,3 +176,35 @@ ALL PROOFS PASSED
 Each run leaves `[proof]` drops and `proof-...` players in the database; `docker compose down -v` resets everything.
 In Claude Code the same run is the project skill `verify-dropvault` (`.claude/skills/verify-dropvault/SKILL.md`),
 which runs the command above and reports the table without editing anything.
+
+Last full run on the final code: lint, typecheck and build clean; the api suite 71 tests in 10 files and the
+payment-mock suite 8 tests, all passing; the proof suite three times in a row, all four proofs each time.
+The web screens have no unit tests: they were checked in real Chrome with scripts (not kept in this repository)
+that compare what the page shows with the api, the mail catcher and a QR decoder.
+
+## What was cut
+
+Cut from the bottom of the brief's three levels, nothing from "must work":
+
+- **Optional extras (brief section 5), none built:** no push of live stock to players (the offer page re-reads
+  every 5 s and the catalog every 15 s, and both refresh after a reserve or a payment); no stock meter component;
+  no manual refund; no virtual queue or waiting room; no back-office extras (pause, add stock, sales chart, CSV
+  export, fraud flags); no player extras (wishlist, notify-on-drop, bundle discounts, receipt email beyond the
+  mocked gift mail).
+- **The back-office capability I propose, not built:** pausing and resuming a live drop. The design is in
+  `DECISIONS.md`.
+- **Not built inside the required scope:** editing or deleting a drop after it is created; paging in the api for
+  the drops list and My purchases (the back-office drops list pages in the browser); a refund for a payment that
+  arrived after its hold expired (it is recorded as `refund_required`; the mock provider has no refund, and nothing
+  claims one happened).
+- **Out of scope by the brief:** a real payment provider, real email, cloud deployment, mobile apps, several
+  currencies (USD only), several languages.
+- **Written, not built, as pre-production work:** rate limiting, bot protection at the opening, deeper input
+  validation and the rest of the list in `DECISIONS.md` under "Security baseline".
+- **Known limits of what is built** are listed with the screens they belong to ("Web app") and in the plan notes of
+  each task.
+
+## Scoring criteria
+
+No scoring criteria, review notes or other submissions for this test were seen or used. This was built from the
+brief alone.

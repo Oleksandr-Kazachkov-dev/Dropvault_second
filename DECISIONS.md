@@ -1,8 +1,8 @@
 # DropVault decisions
 
 Seven decisions from section 4 of the brief, each with the options considered, the choice and the
-trade-off accepted. Sections marked "not written yet" are filled by the task named next to them;
-the final documentation task checks every statement here against the code.
+trade-off accepted, then the one back-office capability I propose, the written KPIs, the scale write-up
+and the AI workflow. Every statement that names a mechanism was checked against the code (see "AI workflow").
 
 ## 1. Inventory model
 
@@ -30,8 +30,8 @@ pooled and numbered stock?
 - `reservations` is the ledger of holds: buyer, recipient, quantity (1 to 10), status
   `active | confirmed | expired`, `expires_at`. A sold serial keeps its `reservation_id`, so every sold unit
   traces to the purchase that took it.
-- The counters and the unit rows of one offer change in the same transaction, and only inside the
-  inventory module (see decision 2 for how).
+- The counters and the unit rows of one offer change in the same transaction, and at runtime only inside the
+  inventory module (the one-time seed script loads its starting `sold` counters directly; see decision 2 for how).
 - **Creating a drop** (back office, admin role only) is one transaction: the offer row with its starting
   `stock`, then `InventoryService.createStock`, which creates serials 1..n as `free` for a numbered offer. The
   client cannot send `reserved` or `sold`; they start at zero. A failure in either step leaves no offer, so
@@ -42,7 +42,7 @@ pooled and numbered stock?
 
 **Trade-off accepted.** For numbered stock the counters and the unit rows describe the same fact twice.
 The counters make availability one cheap read and carry the constraint; the unit rows carry identity.
-The duplication is kept honest by moving both in one transaction and by tests that compare them. A pooled
+The duplication is kept honest by moving both in one transaction and by tests that assert both sides in the same check. A pooled
 drop concentrates its writes on one offer row; that is acceptable at this scale and is the first thing the
 scale write-up addresses.
 
@@ -75,6 +75,8 @@ per-recipient limit, when requests arrive in parallel and several api instances 
   Requests for the same recipient and offer queue up; others never wait on each other. The count is
   `confirmed` plus `active and not yet due`, and a gift counts for the recipient, not the buyer.
 - **Stock writes live in one module** (`apps/api/src/inventory`). Reservation code decides, inventory code writes.
+  At runtime nothing else changes the counters or a unit's status; only the one-time seed script inserts its
+  starting rows directly.
 
 **One lock order, everywhere.** Every transaction takes locks in this order and skips the ones it does not need:
 
@@ -164,7 +166,9 @@ after "failed". Which of them confirms a purchase, and how do we make duplicates
   `DropVault-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256(secret, "<t>.<raw body>")>` with a constant-time
   comparison. `t` must be within 300 seconds of real time in either direction (`ClockService.systemNow()`, which
   the verify-mode clock offset never shifts). A missing, malformed, tampered, wrongly signed or stale request gets
-  `401 INVALID_SIGNATURE` and touches no table. With no secret configured every webhook is refused.
+  `401 INVALID_SIGNATURE` and touches no table. With no secret configured every webhook is refused. (A POST
+  that is not `application/json` is refused one step earlier with `415` by the global JSON-only guard; the
+  provider mock always sends JSON, and no table is touched either way.)
 - **Then validation.** Only after the signature: the body must have exactly `eventId`, `paymentId`, `type`
   (`payment.succeeded` or `payment.failed`), `amountCents`, `currency`, `occurredAt`; anything else is `400`.
   An unknown payment is `404`.
@@ -191,8 +195,8 @@ after "failed". Which of them confirms a purchase, and how do we make duplicates
   `succeeded` and `refund_required` are final, so a `failed` that arrives after a success, or a second success,
   changes nothing. The payment row is updated only `WHERE status = <the status just read>`, and `orders` has
   `UNIQUE (payment_id)` and `UNIQUE (reservation_id)`, so even a bug above cannot make a second order.
-- **Checkout** (`POST /reservations/:id/checkout`, player only) locks the buyer's own active, not-yet-due hold,
-  inserts one `pending` payment per reservation (`ON CONFLICT (reservation_id) DO NOTHING`, so asking again returns
+- **Checkout** (`POST /reservations/:id/checkout`, player only) locks the hold's row, requires it to be the
+  buyer's own, active and not yet due (anyone else gets 404), inserts one `pending` payment per reservation (`ON CONFLICT (reservation_id) DO NOTHING`, so asking again returns
   the same payment), commits, and only then calls the provider (5 second timeout). If the provider fails the
   answer is `502 PAYMENT_PROVIDER_UNAVAILABLE`, the payment stays pending, the hold keeps running and a retry reuses
   it. The amount is `quantity x price_cents` in USD, taken from the database, never from the client.
@@ -201,7 +205,7 @@ after "failed". Which of them confirms a purchase, and how do we make duplicates
   valid for `GIFT_CLAIM_TTL_HOURS` (default 72). So there is never a paid gift without a link or a link without a
   paid gift. The mail with the link is sent only after that transaction has committed and is not awaited, so the
   provider's request does not wait for a mail server. It is sent once and not retried; a failure is logged as
-  `gift mail failed for order <id>` with no token, and the gift is still in the recipient's My purchases. A
+  `gift mail failed for order <id> (<error name>)` with no token, and the gift is still in the recipient's My purchases. A
   redelivered success is ignored (above), so it sends no second mail.
 - **Claiming** (`POST /gifts/claim`, a signed-in player) is one conditional `UPDATE ... WHERE token_hash = $h AND
   recipient_id = <session user> AND claimed_at IS NULL AND expires_at > now`. Of any number of parallel claims
@@ -332,14 +336,14 @@ checkable; the scale write-up says what changes first when that ceiling is reach
 
 ## Back-office capability proposed: pause and resume a live drop (not built)
 
-**Why.** A support or fraud issue can appear while a drop is live (a wrong price, a bot wave). Today the only
-lever is the end time, which cannot be edited. A pause stops new holds in the next second and costs nothing
+**Why.** A support or fraud issue can appear while a drop is live (a wrong price, a bot wave). Today there is no
+lever at all: the end time cannot be edited and a drop can be neither paused nor deleted. A pause stops new holds in the next second and costs nothing
 if it is never used.
 
 **Design.** `offers.paused_at timestamptz NULL`, set and cleared by `POST /admin/drops/:id/pause` and
 `/resume` (admin only, `now` from the injected clock). The reserve statement in the inventory module gains
 `AND paused_at IS NULL` in the same conditional `UPDATE` that already checks the window and the free stock
-(decision 1), so a pause is atomic with the stock check and is not a second place to forget. The computed drop
+(decision 2), so a pause is atomic with the stock check and is not a second place to forget. The computed drop
 state gains `paused`. Existing holds keep their original expiry and can still be paid: a pause never extends or
 cancels a hold (holds are never extended, and a late success follows decision 5), and a payment webhook is never refused because of it. Resuming does not
 move the end time. The static catalog cache is unaffected because the state is never cached (decision 6).
@@ -349,12 +353,180 @@ default) units can still be sold. Cancelling holds would need refunds and is a d
 
 ## Written KPIs
 
-Not written yet (Task 14).
+| KPI | Target | Where it is answered |
+|---|---|---|
+| No oversell (pooled), no double serial, purchase limit | `sold + reserved <= stock`; each serial sold once; the limit never exceeded | Proof tests 1 and 2 (`proof/test/1-pooled-no-oversell.proof.test.ts`, `proof/test/2-serial-and-limit.proof.test.ts`), backed by the database constraints in decisions 1 and 2 |
+| Webhook correctness | Exactly one outcome per payment | Proof test 3 (`proof/test/3-webhook-idempotency.proof.test.ts`), decision 4 |
+| Reservation expiry | Units back in stock after the hold time, the same result every run | Proof test 4 (`proof/test/4-expiry-controlled-clock.proof.test.ts`, injected clock, no waiting), decision 3 |
+| Time to first run | Clean machine to a running system in under 10 minutes | README, "Run"; the timed clean-clone run is recorded there |
+| Caching, latency, security, own KPI | Written | The sections below |
+| Scale | What breaks first at drop opening | "Scale write-up" |
+
+The proof tests ran three times in a row on the final code and all four passed each time; the 500-attempt test
+took 1,554, 1,034 and 3,748 ms.
+
+### Caching
+
+Decision 6 has the options. In short: **cached** (Redis) are the static fields of the offers that match one
+combination of filters (id, name, game, category, price, stock type, opening and end time), under the key
+`catalog:v{version}:{sha1(normalized filters)}` with a 60 second TTL. **Invalidation** is a version counter that
+is bumped when a drop is created (and by the demo-drops script); old keys are simply never read again. **Never
+cached:** stock, reserved, sold, available, the per-player limit, the drop state, the state of any serial, and
+anything about a user. They are read from PostgreSQL on every request, and the drop state is computed from the
+injected clock each time. Redis down or slow costs speed only: each cache call has a 200 ms limit and the request
+falls back to PostgreSQL.
+
+### Latency
+
+Targets, set by me. They are targets; no load test of the catalog was run, so the catalog numbers are not measured.
+
+| Path | Target | What threatens it |
+|---|---|---|
+| Catalog list | p95 at most 250 ms with a warm cache, at most 600 ms on a miss | The live counters are one PostgreSQL read on every request, even on a cache hit; the pool is 20 connections per api instance; a slow Redis adds up to 200 ms before the fallback; the first request for each filter combination after a version bump or after 60 s runs the full filter query |
+| Reserve | p95 at most 500 ms and p99 at most 1 s for up to 100 simultaneous attempts on one drop | Every hold on one drop passes through its `offers` row (decision 2), so simultaneous attempts queue; each queued request holds one pooled connection (a request that cannot get one in 10 s fails); due holds of the offer are released before each reserve, one transaction each (decision 3); requests for the same recipient and offer wait on one advisory lock |
+
+What was measured: proof 1 pushed 500 simultaneous reserve-and-pay attempts through one drop in 1.0 to 3.7 s
+(three runs, one api instance, Docker on a laptop), which is roughly 130 to 480 attempts a second including the 50
+winners' payments. The proof does not record per-request latency, so there are no percentiles. It does show that at
+500 simultaneous attempts the slowest ones waited as long as the whole burst, so the reserve target above is
+**not** met at that size on this machine; beyond about 100 simultaneous attempts per drop, queueing is expected and
+the waiting room in the scale write-up is the answer, not a faster query.
+
+### Security baseline
+
+Built:
+
+- **Webhook signature**, checked on the server before validation and before any database access (decision 4):
+  HMAC-SHA256 over `<timestamp>.<raw body>`, constant-time comparison, 300 second tolerance. An unsigned or
+  tampered webhook gets 401 and changes nothing. With no secret configured, every webhook is refused.
+- **Back-office authorization on the server:** every `/admin` route needs the `admin` role; anonymous callers get
+  401 and players get 403. The pages hide the links, but the server decides. A test walks every `/admin` route.
+- **Receipt IDs:** 16 random bytes, base64url (22 characters). The QR encodes only that ID. A receipt is returned
+  to its owner only; another player gets 404.
+- **Gift claim token:** 32 random bytes, only the sha256 stored, valid 72 hours by default, usable once, and by
+  the recipient only. Used and expired tokens answer 410; an unknown token, and someone else's, answer 404.
+  The token is never written to a log.
+- **Sessions and passwords:** an opaque 32 byte token whose sha256 is stored, an `HttpOnly`, `SameSite=Lax`
+  cookie, 12 hour lifetime; passwords hashed with scrypt and a random salt and compared in constant time; the
+  login password length is capped. State-changing requests must be `application/json` (a CSRF defence next to
+  `SameSite`).
+- **Input:** request bodies are validated against explicit types, unknown fields are rejected, and request
+  values reach SQL only as bound, explicitly cast parameters (a search for interpolation in query text finds only
+  fixed fragments).
+- **No secrets in the repository:** the database password and the webhook secret are generated at the first start
+  into a Docker volume. The only credentials in the repository are the seeded demo logins listed in the README.
+
+Not built; what I would add before production:
+
+- **Rate limiting** per address and per account (the api has none), with a stricter limit and a slowdown on
+  failed logins, and multi-factor sign-in for admin accounts.
+- **Bot protection at the opening:** a waiting room and edge rules (see the scale write-up), plus a challenge on
+  the reserve call, because 300,000 simultaneous players include scripts.
+- **TLS everywhere with `Secure` cookies** (`COOKIE_SECURE` exists and is off for local http), HSTS, and a
+  content-security policy and the other security headers reviewed on the web server and the api.
+- **Deeper input validation:** a maximum length and a character policy on every string, a request size limit, and
+  a review of the search text handling.
+- **A real provider's signature scheme,** its replay window and an allow-list of its addresses, with the webhook
+  secret in a managed secret store and rotated.
+- **An audit trail** of back-office actions, and a refund process for `refund_required` payments (decision 5).
+
+### Own KPI: no stuck holds
+
+**Target:** no `active` reservation more than two sweep intervals past its `expires_at` (10 seconds with the
+default `SWEEP_INTERVAL_MS` of 5000), and `reserved` on every offer equal to the sum of its active holds. On a live
+drop a dead hold is stock nobody can buy and nobody sees, and the drop is short, so this is the failure that costs
+money quietly. The check is a query, run by hand or by an alarm, not application code (so it may use the database
+clock):
+
+```sql
+SELECT count(*) FROM reservations WHERE status = 'active' AND expires_at < now() - interval '10 seconds';
+SELECT count(*) FROM offers o WHERE o.reserved <> COALESCE(
+  (SELECT sum(r.quantity) FROM reservations r WHERE r.offer_id = o.id AND r.status = 'active'), 0);
+```
+
+Run against the development database after the proof, browser and test runs (1,115 confirmed and 102 expired
+reservations): 0 and 0, and 0 offers with `sold + reserved > stock`. No hold was active at that moment, so this
+shows nothing was left behind; it is not a load result. Before production this becomes a metric with an alarm
+when it stays above zero for two minutes.
 
 ## Scale write-up
 
-Not written yet (Task 14).
+**The load.** 300,000 players in 10 seconds is about 30,000 requests a second on the store pages, and every
+player who gets in tries to reserve one of 10,000 units, so at least 290,000 attempts are doomed.
+
+**What breaks first: the hot offer row, then the connection pool.** Every attempt on a drop, including the ones
+refused because the stock is gone, has to wait for the row lock on that drop's `offers` row (decision 2). The
+proof run above pushed 500 attempts through one drop at roughly 130 to 480 a second; at that rate 300,000
+attempts would queue for about 10 to 37 minutes, and each queued request holds one of the 20 pooled connections
+(failing after 10 seconds), so the api would start returning errors long before the stock was gone. That is an
+extrapolation from a laptop, not a load test. Next would be the catalog: the counter read on every list request
+(decision 6) would put thousands of queries a second on the one primary.
+
+**What I would change, in this order.**
+
+1. Take the crowd off the database: the page shell and the static catalog fields on **CloudFront**, with **WAF**
+   rate and bot rules at the edge.
+2. Admit only what the database can take: a per-drop **waiting room** (a token bucket at the edge, or **SQS**) lets
+   a few thousand attempts through at a time and answers the rest with a position or a plain sold-out. In front
+   of reserve, a Redis counter on **ElastiCache** can refuse early once it reaches zero, as a gate only:
+   PostgreSQL still decides, and its constraints hold when Redis is empty or stale.
+3. Spread the hot row: split the stock of a pooled drop into N sub-rows (for example 16) so holds lock different
+   rows. The cost is a harder all-or-nothing for a multi-unit hold and a scan for the last units. Numbered stock
+   already has one row per serial.
+4. Stop connection exhaustion: **Aurora PostgreSQL** with **RDS Proxy** in front, a reader for the live counters,
+   and the api on **ECS Fargate** behind an **ALB**, scaled on a schedule before the opening and on request count
+   after it.
+5. **CloudWatch** alarms on lock wait, pool wait, 5xx and the stuck-holds query.
+
+Not done: none of this is built or load tested; decisions 2 and 6 name where the current design stops.
 
 ## AI workflow
 
-Not written yet (Task 14).
+**How Claude was set up.**
+
+- `CLAUDE.md` in the repository root, written before any code: the scope and its three levels, the stack the
+  owner chose, the 12 invariants (stock, serials, one module that writes stock, the per-player limit, the injected
+  clock, all-or-nothing holds, webhook-only confirmation, idempotent and ordered webhooks, late payment, one
+  transaction, one lock order, safe repeated expiry), and the rules for testing, git and reporting. One of them
+  drives the case below: *a test that guards a lock or a condition must be seen to fail without it*.
+- A written plan, `docs/plans/2026-12-09-dropvault-build.md`: 14 tasks, each with files, decisions and a
+  definition of done. The plan file is the source of truth: it is re-read after every context reset and ticked
+  after every task. The open design questions were put to the owner first (listed in `AI_LOG.md`), and the owner
+  approved the plan before any code.
+- One commit per task, never squashed. The repository's own verify skill
+  (`.claude/skills/verify-dropvault/SKILL.md`) runs the four proof tests against the running stack.
+- Browser checks drive real Chrome and compare every result with an independent source (the API, the mail catcher,
+  a QR decoder), because typecheck and unit tests do not show layout or wiring faults.
+- `AI_LOG.md` holds the owner's prompts word for word.
+
+**Human review and automated review, kept apart.**
+
+- *Human:* the owner answered the questions recorded in `AI_LOG.md` (how to build, the architecture, which email
+  goes in the commits, how to split the work, the UI library, how a gift link is delivered and who may open it,
+  what "sold out" means, how long a hold made before the end lives, whether verify mode is on by default),
+  approved the first plan and then the 14-task plan, and sent one further message ("countinue"). No
+  line-by-line human code review is recorded in this repository so far.
+- *Automated:* after each backend task, every guard (a lock, a condition, a boundary, a signature check) was
+  removed on purpose, a named test had to fail, and the code was restored byte for byte (the plan notes list them
+  per task). The browser runs for the web tasks. Before the final report, a second Claude instance with read-only
+  access re-read this file's decisions against the code (about 110 mechanism claims). It found no contradiction in a
+  mechanism, number, constraint or lock order, one wrong cross-reference (decision 1 where decision 2 was meant)
+  and several claims stated too strongly; I confirmed the three that bore on behaviour (the seed script writing
+  counters directly, the JSON-only guard running before the signature guard, and the exact log line for a failed
+  gift mail) in the source and corrected all of them in this file.
+
+**One case where Claude was wrong, and how it was caught (Task 7, commit `baad36f`).** The race between a
+payment webhook and the expiry sweeper has two outcomes for one reservation: the order wins, or the expiry wins
+and the late payment becomes `refund_required`. Claude wrote a 50-race test for it and it passed. Under the rule
+above, Claude then removed the `sell` step (the code that marks the serials sold when the order wins) to see
+the test fail. It stayed green. The reason: the test started the in-process sweeper at the same moment as the
+webhook, but a webhook needs an HTTP round trip first, so the sweeper always won, and the "order wins" branch never
+ran. The test could not have caught a bug in half of the behaviour it claimed to guard. It was caught by the
+removal check, not by reading the test. The fix starts the sweeper 0 to 9 milliseconds after the webhook so that
+both outcomes happen (41 orders and 9 refunds in the measured run), and the test now fails when the reservation
+lock is removed. The same run found a second weak test: the check "no transaction is open while the payment
+provider is called" looked only at the last call, so a version that also called the provider inside a transaction
+passed; it now checks every call. The first version of the test was never committed; the record is the Task 7
+note in the plan. Other recorded corrections are in the Task 12 notes (a hold panel that could lose an expired hold,
+and a README sentence about failed payments that the state machine contradicted, found by reading
+`payment-state.ts`).

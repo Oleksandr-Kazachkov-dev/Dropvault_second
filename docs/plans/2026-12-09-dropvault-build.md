@@ -199,9 +199,9 @@ The stack is started with `docker compose up -d --build`, and the browser goes t
 - [x] Task 11: Web theme, component layer, shell, login, catalog
 - [x] Task 12: Web player flows
 - [x] Task 13: Web back office
-- [ ] Task 14: Docs and final verification
+- [x] Task 14: Docs and final verification
 
-**Total Tasks:** 14 | **Completed:** 13 | **Remaining:** 1
+**Total Tasks:** 14 | **Completed:** 14 | **Remaining:** 0
 
 ## Implementation Tasks
 
@@ -780,7 +780,9 @@ The stack is started with `docker compose up -d --build`, and the browser goes t
 
 **Definition of Done:**
 
-- [ ] Every claim in `DECISIONS.md` that names a mechanism (constraint, lock, SQL condition, TTL, cache key) is matched to a file:line during review, and none is contradicted.
-- [ ] A clean clone reaches healthy services in under 10 min, timed and recorded in the README.
-- [ ] The full API suite, lint, typecheck and build all pass. The proof suite passes 3× in a row.
-- [ ] Verify: `npm run lint && npm run typecheck && npm run build && docker compose run --rm --build test && docker compose run --rm --build proof`
+- [x] Every claim in `DECISIONS.md` that names a mechanism (constraint, lock, SQL condition, TTL, cache key) is matched to a file:line during review, and none is contradicted. An independent read-only sub-agent checked about 110 mechanism claims in decisions 1 to 7 and the pause section against the code, with file:line for each. **No contradiction in a mechanism, number, constraint, lock order or state machine.** It found one wrong cross-reference (the pause design pointed to decision 1 for the conditional `UPDATE` that is described in decision 2) and several claims stated too strongly. I confirmed the three that bore on behaviour in the source (`seed.ts` writes `sold` counters directly; the global `JsonOnlyGuard` runs before the signature guard, so a non-JSON webhook gets 415 first; the gift-mail log line also carries the error name) and corrected all of them. The sections I wrote after the audit (KPIs, scale, AI workflow) were checked by me against the code: signature, token, cookie and password handling read from source; "a test walks every `/admin` route" found at `apps/api/test/admin.int.test.ts:86`; one overstated sentence ("every SQL parameter is bound") rewritten to what a search showed (only a fixed `VIEW_SELECT` fragment is spliced into a query).
+- [x] A clean clone reaches healthy services in under 10 min, timed and recorded in the README: **38 s** (21 s build with `--no-cache`, 17 s until healthy) from a fresh `git clone`, project `dvclean` on alternative ports through an override file that was never committed. Then `alice` logged in, the catalog held 150 offers, and the four proofs passed on that stack. Limits of the measurement: the base images were already local and the connection was fast, so a machine that must pull images is slower and was not measured. The stack was removed with `down -v` (no `dvclean` containers or volumes left; the dev stack and its volumes were not touched).
+- [x] The full API suite, lint, typecheck and build all pass: api 71 tests in 10 files, payment-mock 8 tests. The proof suite passed 3× in a row (the 500-attempt test took 1,554, 1,034 and 3,748 ms) on the final code, and once more on the clean clone.
+- [x] Verify: `npm run lint && npm run typecheck && npm run build && docker compose run --rm --build test && docker compose run --rm --build proof` (each step run as its own command, all exit 0).
+- Notes: the "Claude was wrong" case in `DECISIONS.md` is the Task 7 weak race test above (found by removing `sell`, the test stayed green). Human review and automated review are separate there, and no human code review is recorded, so none is claimed. Real figures used in the written KPIs: the 500-attempt timings; the dev database shows 1,115 confirmed and 102 expired reservations, 0 active holds past expiry by more than 10 s, 0 offers where `reserved` differs from the active holds, 0 where `sold + reserved > stock` (no hold was active at that moment, so this shows nothing was left behind, not a load result). **Not measured:** catalog latency (no load test); per-request reserve latency (the proof reports burst time only); the scale write-up is reasoning from the 500-attempt burst, not a test at 300,000.
+- Stale line found in this plan: the Out of Scope list says retrying a payment after a `failed` event is not built; the code and the Task 12 browser run show a retry on the same hold works. The README and `DECISIONS.md` follow the code.
