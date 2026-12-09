@@ -32,6 +32,13 @@ pooled and numbered stock?
   traces to the purchase that took it.
 - The counters and the unit rows of one offer change in the same transaction, and only inside the
   inventory module (see decision 2 for how).
+- **Creating a drop** (back office, admin role only) is one transaction: the offer row with its starting
+  `stock`, then `InventoryService.createStock`, which creates serials 1..n as `free` for a numbered offer. The
+  client cannot send `reserved` or `sold`; they start at zero. A failure in either step leaves no offer, so
+  there is never a numbered offer without its serials. Limits checked on the server: price 1 to 1,000,000
+  cents; quantity 1 to 100,000 (pooled) or 1 to 10,000 (numbered); per-player limit 1 to 100; name 3 to 80
+  characters after trimming; the end strictly after the opening. A drop that is already over can be created
+  (the demo and test data need it); drops cannot be edited or deleted in the back office.
 
 **Trade-off accepted.** For numbered stock the counters and the unit rows describe the same fact twice.
 The counters make availability one cheap read and carry the constraint; the unit rows carry identity.
@@ -273,7 +280,7 @@ a drop is live?
   `id = ANY(...)` query and computes the state from the injected clock on every request, so a hold or a sale
   shows up in the next response. Reservation and payment code never reads this cache.
 - **Invalidation:** `catalog:version` is incremented when something that changes a static field is written
-  (the demo-drops script does it; the back office does it when it creates or edits a drop). Old keys are never
+  (the demo-drops script does it; the back office does it right after it commits a new drop, and has no edit). Old keys are never
   deleted; they stop being read and expire after 60 s. A static field edited directly in the database without a
   version bump is stale for at most 60 s.
 - **Redis down, slow or empty:** every cache call has a 200 ms limit and no offline queue, so a failure is
@@ -322,6 +329,23 @@ clearly labelled hint, never a cache that the reserve path trusts.
 **Trade-off accepted.** One PostgreSQL primary is the throughput ceiling and a single point of failure for
 writes. For this scope that buys one transaction boundary and constraints that make the invariants
 checkable; the scale write-up says what changes first when that ceiling is reached.
+
+## Back-office capability proposed: pause and resume a live drop (not built)
+
+**Why.** A support or fraud issue can appear while a drop is live (a wrong price, a bot wave). Today the only
+lever is the end time, which cannot be edited. A pause stops new holds in the next second and costs nothing
+if it is never used.
+
+**Design.** `offers.paused_at timestamptz NULL`, set and cleared by `POST /admin/drops/:id/pause` and
+`/resume` (admin only, `now` from the injected clock). The reserve statement in the inventory module gains
+`AND paused_at IS NULL` in the same conditional `UPDATE` that already checks the window and the free stock
+(decision 1), so a pause is atomic with the stock check and is not a second place to forget. The computed drop
+state gains `paused`. Existing holds keep their original expiry and can still be paid: a pause never extends or
+cancels a hold (holds are never extended, and a late success follows decision 5), and a payment webhook is never refused because of it. Resuming does not
+move the end time. The static catalog cache is unaffected because the state is never cached (decision 6).
+
+**Trade-off.** A pause does not recall holds that already exist, so for up to the hold time (7 minutes by
+default) units can still be sold. Cancelling holds would need refunds and is a different feature.
 
 ## Written KPIs
 

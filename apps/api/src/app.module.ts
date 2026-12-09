@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { APP_FILTER, APP_GUARD, APP_INTERCEPTOR, APP_PIPE } from '@nestjs/core';
+import { AdminModule } from './admin/admin.module.js';
 import { AuthModule } from './auth/auth.module.js';
 import { CatalogModule } from './catalog/catalog.module.js';
 import { ClockModule } from './clock/clock.module.js';
@@ -17,7 +18,7 @@ import { createValidationPipe } from './http/validation.pipe.js';
 import { VerifyModule } from './verify/verify.module.js';
 
 @Module({
-  imports: [ConfigModule, DatabaseModule, ClockModule, AuthModule, CatalogModule, ReservationsModule, PaymentsModule, PurchasesModule, GiftsModule, VerifyModule],
+  imports: [ConfigModule, DatabaseModule, ClockModule, AuthModule, CatalogModule, ReservationsModule, PaymentsModule, PurchasesModule, GiftsModule, AdminModule, VerifyModule],
   controllers: [HealthController],
   providers: [
     { provide: APP_GUARD, useClass: JsonOnlyGuard },

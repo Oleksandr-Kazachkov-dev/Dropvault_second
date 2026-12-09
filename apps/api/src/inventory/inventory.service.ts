@@ -90,6 +90,19 @@ export class InventoryService {
     if (offer.rows[0]?.stock_type === 'numbered' && units.rowCount !== held.quantity) throw new Error(`Reservation ${held.id} holds ${units.rowCount} serials, expected ${held.quantity}`);
   }
 
+  /**
+   * Create the stock of a new offer whose row (with its `stock` count) the caller inserted in this transaction.
+   * A numbered offer gets serials 1..quantity, all free. A pooled offer is only that counter, so there is nothing to create.
+   */
+  async createStock(client: PoolClient, offer: { offerId: string; stockType: StockType; quantity: number }, now: Date): Promise<void> {
+    if (offer.stockType !== 'numbered') return;
+    await client.query(
+      `INSERT INTO units (offer_id, serial, status, reservation_id, updated_at)
+       SELECT $1::uuid, s, 'free', NULL, $3::timestamptz FROM generate_series(1, $2::int) AS s`,
+      [offer.offerId, offer.quantity, now.toISOString()],
+    );
+  }
+
   /** Raise `reserved` in one statement that checks the window and the free stock. The CHECK constraint on offers backs it up. */
   private async holdCounters(client: PoolClient, offerId: string, quantity: number, stockType: StockType, now: Date): Promise<void> {
     const updated = await client.query(

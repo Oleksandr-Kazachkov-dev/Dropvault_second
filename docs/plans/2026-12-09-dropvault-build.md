@@ -194,14 +194,14 @@ The stack is started with `docker compose up -d --build`, and the browser goes t
 - [x] Task 6: Payment mock provider
 - [x] Task 7: Checkout, webhooks, payment state machine, orders, receipts
 - [x] Task 8: Gifts, claim links, My purchases
-- [ ] Task 9: Back-office API
+- [x] Task 9: Back-office API
 - [ ] Task 10: Four proof tests and the verify skill
 - [ ] Task 11: Web theme, component layer, shell, login, catalog
 - [ ] Task 12: Web player flows
 - [ ] Task 13: Web back office
 - [ ] Task 14: Docs and final verification
 
-**Total Tasks:** 14 | **Completed:** 8 | **Remaining:** 6
+**Total Tasks:** 14 | **Completed:** 9 | **Remaining:** 5
 
 ## Implementation Tasks
 
@@ -585,11 +585,16 @@ The stack is started with `docker compose up -d --build`, and the browser goes t
 
 **Definition of Done:**
 
-- [ ] A player cookie gives 403 on every `/admin/*` route. No cookie gives 401 (test iterates over the route list).
-- [ ] Creating a numbered drop of 300 gives 300 `units` rows `free`, and the offer appears in `GET /offers` right away (cache invalidated).
-- [ ] Invalid input (ends ≤ opens, limit 0, quantity 0 or above the max) gives 400 with field messages.
-- [ ] After a duplicated webhook delivery, `GET /admin/payments` shows the event with `deliveryCount=3`.
-- [ ] Verify: `docker compose run --rm --build test npm run test -w apps/api -- test/admin.int.test.ts`
+- [x] A player cookie gives 403 on every `/admin/*` route. No cookie gives 401 (test iterates over the route list).
+- [x] Creating a numbered drop of 300 gives 300 `units` rows `free`, and the offer appears in `GET /offers` right away (cache invalidated).
+- [x] Invalid input (ends ≤ opens, limit 0, quantity 0 or above the max) gives 400 with field messages.
+- [x] After a duplicated webhook delivery, `GET /admin/payments` shows the event with `deliveryCount=3`.
+- [x] Verify: `docker compose run --rm --build test npm run test -w apps/api -- test/admin.int.test.ts`
+- Deviations from the Key Decisions: besides the three files in the plan the change adds `admin.module.ts`, registers it in `app.module.ts`, exports `INSTANT_WITH_ZONE` from `catalog/dto.ts` (reused, not copied) and adds two test support modules, `test/support/routes.ts` (reads every controller route from the decorators, so the guard test covers routes added later, including `admin/test/*` with `verifyMode: true`) and `test/support/payments.ts` (fake provider, signed webhook post, reserve-and-checkout), which Task 10 reuses. `createStock` takes the offer row's id, stock type and quantity; for a numbered drop it runs `INSERT ... SELECT ... generate_series(1, n)`, for a pooled one it does nothing (the counter is the offer row, which `AdminService` inserts in the same transaction, as the seed does). The list endpoints have no paging: `GET /admin/drops` carries a `SHORTCUT:` marker (add paging when a back office holds thousands of drops); `GET /admin/payments` is capped at 200 as planned. The numbered ceiling (10,000) cannot be a DTO decorator because it depends on `stockType`, so the service checks it and the DTO checks the 100,000 ceiling; both answer `400 VALIDATION_ERROR` with the field name. A drop that is already over can be created. `GET /admin/payments` adds `amountCents`; serials are listed only while the payment holds or owns them.
+- Verified by mutation (each failed a named test at the mutated behaviour, restored byte for byte): catalog cache version not bumped, player role allowed on admin routes, session guard removed (anonymous 401 became 403), events oldest first, payments oldest first, window check `<` instead of `<=` (the DB CHECK then answers 500), numbered ceiling `>=`, numbered ceiling removed, state filter ignored, `available` reported as `stock`, game check removed (FK error 500), name not trimmed, serial list one short, serials never listed, order id always null, recipient shown as buyer, `created_at` from SQL `now()`, payment `status` filter ignored, `offerId` filter ignored, cap 300, missing 404 on the stock route, no uuid pipe on the stock route, and `BEGIN` removed from `withTransaction` (the new rollback test left an offer behind: 164 against 163). Two of my mutants were bad and were redone: replacing both uses of `$10` made every create fail (masking three others), and removing the session guard locked the admin out (masking three others).
+- Found while testing: the seed already holds hundreds of payments, so the oldest-first mutant returned 200 old seed rows and none of the test's own, and the cap test would pass without its own 205 inserted rows; the insert stays so the cap test does not depend on the seed's size. My first payments test also left out `webPublicUrl`, which checkout rightly refuses (500 `WEB_PUBLIC_URL is not set`).
+- Live check on the compose stack (api rebuilt): anonymous 401, player 403, a numbered drop of 300 created (201) and listed in `GET /offers` at once (0 before, 1 after, through the real Redis cache), 300 free serials visible to a player, after alice reserved 2 the admin stock read `{stock 300, available 298, reserved 2, sold 0, state live}`, `quantity 10001` and `endsAt = opensAt` give 400 with the field named, `GET /admin/payments` returns 200 rows with the seeded webhook history (`payment.succeeded`, `applied`, 2 deliveries). The dev database now holds one extra drop named "Live Check ..." with a lapsed hold (no delete endpoint by design).
+- Results (fresh): typecheck 0, lint 0, api 70 tests (admin file: 6), payment-mock 8. **Not independently proven:** that the pause/resume capability exists (it is written in `DECISIONS.md` only, as planned), and the 100,000 pooled ceiling (the DTO `@Max`, only its first rejected value 100,001 and accepted value 100,000 are asserted, no mutant was run on it).
 
 ### Task 10: Four proof tests and the verify skill
 

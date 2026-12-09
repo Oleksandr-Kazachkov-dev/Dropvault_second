@@ -85,6 +85,21 @@ address is `<username>@players.dropvault.test`) and the gift is already listed i
 - **Mail is best effort:** it is sent once after the order is saved and is not retried. If it fails, the gift
   is still in the recipient's My purchases and the failure is logged without the token.
 
+## Back office
+
+All `/admin/*` routes need a session of the `admin` role; anonymous callers get 401 and players get 403
+(a test walks every `/admin` route the app defines, so a new one cannot be left open). Log in as `admin`
+(see Test logins).
+
+| Route | Does |
+|---|---|
+| `POST /admin/drops` | Creates a drop: `gameId`, `name`, `category`, `priceCents`, `stockType` (`pooled` or `numbered`), `quantity`, `opensAt`, `endsAt` (ISO 8601 with a time zone), `perPlayerLimit`. A numbered drop gets serials `1..quantity`. The catalog shows it at once. Limits: price 1 to 1,000,000 cents, quantity 1 to 100,000 (pooled) or 10,000 (numbered), per-player limit 1 to 100, name 3 to 80 characters, `endsAt` after `opensAt`. Anything else is `400 VALIDATION_ERROR` naming the field. |
+| `GET /admin/drops?state=` | Every drop with live counters and the server-computed state (`upcoming`, `live`, `sold_out`, `ended`), newest opening first. No paging. |
+| `GET /admin/drops/:id/stock` | `{stock, available, reserved, sold, state, serverNow}` for one drop, straight from PostgreSQL, for polling. |
+| `GET /admin/payments?offerId=&status=` | The 200 newest payments with player, recipient, quantity, serials, amount, status, order id and every webhook event (event id, type, delivery count, outcome, first and last received), newest event first. Serials are listed while the payment holds or owns them, so an expired unpaid hold shows none. |
+
+Drops cannot be edited or deleted. Pausing a live drop is proposed in `DECISIONS.md` and not built.
+
 ## Test logins
 
 Local demo accounts, created by the seed. The passwords are set in `docker-compose.yml`

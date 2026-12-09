@@ -13,7 +13,7 @@ function toList({ value }: { value: unknown }): unknown {
 }
 
 /** An ISO-8601 instant with an explicit zone, so the same text means the same moment on every server. */
-const INSTANT_WITH_ZONE = /(Z|[+-]\d{2}:\d{2})$/;
+export const INSTANT_WITH_ZONE = /(Z|[+-]\d{2}:\d{2})$/;
 
 export class ListOffersQuery {
   @IsOptional()
