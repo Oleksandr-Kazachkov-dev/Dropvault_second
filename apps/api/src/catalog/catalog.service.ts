@@ -30,6 +30,12 @@ export interface OfferView {
   state: DropState;
 }
 
+export interface GameView {
+  id: string;
+  slug: string;
+  name: string;
+}
+
 export interface OfferPage {
   items: OfferView[];
   page: number;
@@ -165,6 +171,12 @@ export class CatalogService {
     const page = query.page ?? 1;
     const pageSize = query.pageSize ?? DEFAULT_PAGE_SIZE;
     return { items: views.slice((page - 1) * pageSize, page * pageSize), page, pageSize, total: views.length, serverNow: now.toISOString() };
+  }
+
+  /** Every game, for the catalog's game filter and the back office's create-drop form. */
+  async games(): Promise<GameView[]> {
+    const result = await this.pool.query<GameView>('SELECT id, slug, name FROM games ORDER BY name, id');
+    return result.rows;
   }
 
   async get(id: string): Promise<OfferView & { serverNow: string }> {

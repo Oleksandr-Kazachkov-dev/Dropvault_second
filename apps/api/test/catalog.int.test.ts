@@ -297,4 +297,12 @@ describe('catalog API', () => {
       expect((await get<ErrorBody>(cached.url, path)).status, path).toBe(400);
     }
   });
+
+  it('lists every game by name for the filters, without a session', async () => {
+    const expected = (await pool.query<{ id: string; slug: string; name: string }>('SELECT id, slug, name FROM games ORDER BY name, id')).rows;
+    expect(expected.length).toBeGreaterThan(1);
+    const reply = await get<{ data: Array<{ id: string; slug: string; name: string }> }>(cached.url, '/games');
+    expect(reply.status).toBe(200);
+    expect(reply.json.data).toEqual(expected);
+  });
 });

@@ -2,8 +2,19 @@ import { Controller, Get, Param, ParseUUIDPipe, Query, UseGuards } from '@nestjs
 import { OptionalSessionGuard } from '../auth/optional-session.guard.js';
 import { OptionalUser } from '../auth/current-user.decorator.js';
 import type { SessionUser } from '../auth/session-user.js';
-import { CatalogService, type OfferPage, type OfferView, type UnitView } from './catalog.service.js';
+import { CatalogService, type GameView, type OfferPage, type OfferView, type UnitView } from './catalog.service.js';
 import { ListOffersQuery, UnitsQuery } from './dto.js';
+
+/** The list of games behind the catalog's game filter. Public, like the offers. */
+@Controller('games')
+export class GamesController {
+  constructor(private readonly catalog: CatalogService) {}
+
+  @Get()
+  list(): Promise<GameView[]> {
+    return this.catalog.games();
+  }
+}
 
 /** Public reads. A session is optional and only changes the `mine` flag on serials. */
 @Controller('offers')

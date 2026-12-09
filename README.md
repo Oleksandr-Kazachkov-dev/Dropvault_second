@@ -85,6 +85,19 @@ address is `<username>@players.dropvault.test`) and the gift is already listed i
 - **Mail is best effort:** it is sent once after the order is saved and is not retried. If it fails, the gift
   is still in the recipient's My purchases and the failure is logged without the token.
 
+## Web app
+
+`apps/web` (React, TypeScript, Vite; served by nginx at http://127.0.0.1:8180, which also proxies `/api/*` to the
+api so the session cookie stays same-origin). Every page except `/login` needs a session: a signed-out visit goes
+to `/login?next=<page>` and comes back after signing in (only same-site `next` values are followed), and a 401 from
+any call sends the player back there.
+
+- **Catalog (`/`):** search by name (300 ms debounce), game multi-select, category, state, price range and an opening-time range, all combinable, with 12 cards per page. The filters live in the URL under the API's own names (`q`, `games`, `category`, `state`, `priceMin`, `priceMax` in cents, `opensFrom`, `opensTo`, `page`), so a filtered view can be bookmarked or shared, and "Clear filters" empties the query. Cards show the server-computed state, stock left and a countdown: upcoming cards count down to the opening, live ones to the end. Countdowns follow the server's clock (the offset is measured when each response arrives), and the catalog re-reads itself every 15 s and when a countdown reaches zero.
+- **Opening-time control:** one popover with a single calendar for both days (click a first day, a later day ends the range, an earlier day starts over) and the from and to times beside it, and a live preview of the range. It works with the keyboard (Tab into the calendar, arrows and Enter on days, Tab to the time lists, Enter on Apply). The field reads `<date time> -> <date time>` in the browser's time zone; the URL carries UTC instants.
+- **Component layer:** pages import UI only from `apps/web/src/ui` (own theme, buttons, fields, state badge, countdown, status views, the range control), built on MUI. ESLint fails any `@mui/*` or `@emotion/*` import outside `src/ui`, and bans `@mui/x-date-pickers-pro` (paid licence) everywhere; only the MIT date pickers are used.
+- **Games list:** `GET /games` (public) returns `[{id, slug, name}]` ordered by name; it feeds the game filter.
+- **Limits:** the JS bundle is one chunk of about 700 kB (220 kB gzipped), not code-split. Calendar day cells and the combobox arrow keep the picker library's own size (36 px and 28 px), below the 44 px used for buttons, fields and pagination. The offer page, reservation, My purchases and the back-office screens come with the next tasks.
+
 ## Back office
 
 All `/admin/*` routes need a session of the `admin` role; anonymous callers get 401 and players get 403

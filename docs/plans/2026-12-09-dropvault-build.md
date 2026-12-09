@@ -196,12 +196,12 @@ The stack is started with `docker compose up -d --build`, and the browser goes t
 - [x] Task 8: Gifts, claim links, My purchases
 - [x] Task 9: Back-office API
 - [x] Task 10: Four proof tests and the verify skill
-- [ ] Task 11: Web theme, component layer, shell, login, catalog
+- [x] Task 11: Web theme, component layer, shell, login, catalog
 - [ ] Task 12: Web player flows
 - [ ] Task 13: Web back office
 - [ ] Task 14: Docs and final verification
 
-**Total Tasks:** 14 | **Completed:** 10 | **Remaining:** 4
+**Total Tasks:** 14 | **Completed:** 11 | **Remaining:** 3
 
 ## Implementation Tasks
 
@@ -671,10 +671,16 @@ The stack is started with `docker compose up -d --build`, and the browser goes t
 
 **Definition of Done:**
 
-- [ ] TS-001 passes in the browser (chrome-devtools MCP), and a screenshot shows the custom theme, not default MUI.
-- [ ] `grep -rn "@mui/" apps/web/src --include=*.tsx | grep -v "src/ui/"` returns nothing, and lint enforces it.
-- [ ] Opening-time filtering in the UI matches `GET /api/offers?opensFrom=…&opensTo=…` for the same range.
-- [ ] Verify: `npm run lint && npm run typecheck -w apps/web && npm run build -w apps/web && docker compose up -d --build web`
+- [x] TS-001 passes in the browser (real Chrome driven by playwright-core, because the chrome-devtools MCP was locked; see the note below), and a screenshot shows the custom theme, not default MUI.
+- [x] `grep -rn "@mui/" apps/web/src --include=*.tsx | grep -v "src/ui/"` returns nothing, and lint enforces it.
+- [x] Opening-time filtering in the UI matches `GET /api/offers?opensFrom=…&opensTo=…` for the same range.
+- [x] Verify: `npm run lint && npm run typecheck -w apps/web && npm run build -w apps/web && docker compose up -d --build web`
+- Deviations from the Key Decisions: (1) **`GET /games`** (public, `[{id, slug, name}]` by name) was added to the api, test first in `apps/api/test/catalog.int.test.ts`; the game multi-select and Task 13's create-drop form need the list and nothing exposed it. (2) `Countdown` takes `skewMs` (server time minus browser time, measured in the query function when the response arrives) instead of `serverNow`: a value computed at render time goes wrong when a cached response is shown later. It calls `onElapsed` once per target, so a refetch that changes the skew cannot loop. (3) Extra `ui` files the pages needed: `Layout.tsx` (Page, Stack, CardGrid, FieldGrid, Panel, Heading, Text), `Fields.tsx` (TextInput, SelectInput, MultiSelect, Pagination), `TopBar.tsx` (skip link, nav, `<main>`), `UiProvider.tsx`; plus `api/types.ts` and `hooks/useDebouncedText.ts`. (4) The shell shows only the Catalog link; My purchases and Back office are added with their pages. Cards do not link to an offer page yet (Task 12). (5) Every page except `/login` is behind `RequireAuth` (a layout route), although the catalog API is public; TS-001 starts signed in. (6) The browser's `@mui/*` boundary is two ESLint blocks (`BASE_LIBRARY` for everything but `src/ui`, `PRO_PICKERS` for all of `apps/web`); the Pro pickers are banned inside `ui` too.
+- Browser verification, **not** with the chrome-devtools MCP: its profile was locked by another Chrome that is not this session's (PID 50039, up 8 days), so `new_page` and `list_pages` failed; I did not kill it. `playwright-cli`, `agent-browser` and Claude-in-Chrome were not installed. I installed `playwright-core` into a scratch folder under the job's tmp (outside the repo) and drove a separate headless instance of the installed Google Chrome with a throwaway profile (no PID left running afterwards). The driver (`ts001.mjs`, not committed) clicks, types and presses keys; it does not just load pages. It signs in as `alice` and walks TS-001 steps 1 to 6, comparing every result with a recomputation done in the driver from the unfiltered API list, not with the server's own filter. Plus: redirect to `/login?next=%2F`, a wrong password, a ticking countdown, the keyboard-only range flow, sign-out, and a 390 px viewport. Result: 34 of 34 checks in five consecutive runs (three before the touch-target change, two after it, the last two on the final build), and the phone checks (no horizontal overflow, the popover fits).
+- Bugs the browser run found and fixed: (a) a filter was lost when two debounced fields committed close together (priceMin vanished when priceMax committed): the timer called the `commit` captured at the keystroke, and react-router's `setSearchParams` closes over that render's URL; now the timer calls the latest commit and `update` builds from `window.location.search`. (b) Sign-out never left the page: `client.clear()` followed by `setQueryData` made a new `me` query while the mounted watchers stayed on the removed one; now `me` is set in place and only the other cached answers are removed, and only after the server confirms. (c) The two time lists were both named "Select time" for assistive technology; each column now sets its own name (`From time`, `To time`). (d) Touch targets: buttons, fields and pagination were 32 to 40 px; the theme now sets 44 px.
+- Design checks: contrast computed (not eyeballed) for every text colour on the surface it sits on, all at least 4.5:1 (lowest: the Ended badge on a card, 5.46:1). The screenshot of the filtered catalog and the open range control shows the dark vault surfaces, gold accent and outlined state badges (not the default MUI blue). `impeccable` is not installed, so the design-detector pass was skipped. No stripe borders, gradient text or hero metrics.
+- Not verified / known limits: the pagination controls were seen in the 390 px layout but not clicked through to another page in the browser (the page query is covered by the URL and the API); no automated frontend unit tests (the plan's check is the browser run); calendar day cells (36 px) and the combobox arrow (28 px) keep the picker library's own sizes; one 704 kB JS chunk.
+- Results (fresh): typecheck 0 (all workspaces), lint 0, web build 0; api suite 71 passed (10 files); the four proofs pass against the rebuilt stack (exit 0); the `no-restricted-imports` rule was seen to fire on a throwaway page importing `@mui/material` and `@emotion/react` and on a `ui` file importing `@mui/x-date-pickers-pro` (probe files deleted); the plan's grep for `@mui/` outside `src/ui` returns 0 lines.
 
 ### Task 12: Web player flows
 
