@@ -189,6 +189,18 @@ after "failed". Which of them confirms a purchase, and how do we make duplicates
   the same payment), commits, and only then calls the provider (5 second timeout). If the provider fails the
   answer is `502 PAYMENT_PROVIDER_UNAVAILABLE`, the payment stays pending, the hold keeps running and a retry reuses
   it. The amount is `quantity x price_cents` in USD, taken from the database, never from the client.
+- **Gifts are part of the same transaction.** When the order's recipient is not the buyer, the confirmation
+  transaction also inserts the `gifts` row: a claim token of 32 random bytes of which only the sha256 is stored,
+  valid for `GIFT_CLAIM_TTL_HOURS` (default 72). So there is never a paid gift without a link or a link without a
+  paid gift. The mail with the link is sent only after that transaction has committed and is not awaited, so the
+  provider's request does not wait for a mail server. It is sent once and not retried; a failure is logged as
+  `gift mail failed for order <id>` with no token, and the gift is still in the recipient's My purchases. A
+  redelivered success is ignored (above), so it sends no second mail.
+- **Claiming** (`POST /gifts/claim`, a signed-in player) is one conditional `UPDATE ... WHERE token_hash = $h AND
+  recipient_id = <session user> AND claimed_at IS NULL AND expires_at > now`. Of any number of parallel claims
+  exactly one changes the row. A refusal is explained by a follow-up read: another player's token and an unknown
+  token are the same `404 GIFT_NOT_FOUND`; `410 GIFT_ALREADY_CLAIMED`; `410 GIFT_EXPIRED` (a gift is expired from
+  exactly `expires_at`).
 - **Answers:** `200` for every event that was understood, including ignored and mismatched ones; `401`, `400`,
   `404`, `409` as above. An unexpected error is `500`, and the provider's retry is safe because of the event key.
 

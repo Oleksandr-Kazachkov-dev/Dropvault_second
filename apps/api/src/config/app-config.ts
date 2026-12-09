@@ -22,6 +22,11 @@ export interface AppConfig {
   paymentProviderUrl: string | undefined;
   /** The public address of the web app, used to build the return link after payment. */
   webPublicUrl: string | undefined;
+  /** How long a gift claim link stays valid after the purchase is confirmed. */
+  giftClaimTtlMs: number;
+  /** The mail server for gift links (Mailpit locally). Without it no mail is sent; the gift still shows in My purchases. */
+  smtpHost: string | undefined;
+  smtpPort: number;
 }
 
 /** The trimmed contents of the file named by `name`, or undefined when the variable is unset. A named but unreadable or empty file stops startup. */
@@ -56,6 +61,9 @@ export function loadAppConfig(env: NodeJS.ProcessEnv): AppConfig {
     webhookSecret: readSecretFile(env, 'WEBHOOK_SECRET_FILE'),
     paymentProviderUrl: withoutTrailingSlash(env.PAYMENT_PROVIDER_URL),
     webPublicUrl: withoutTrailingSlash(env.WEB_PUBLIC_URL),
+    giftClaimTtlMs: readInteger(env, 'GIFT_CLAIM_TTL_HOURS', 72, 1) * 60 * 60 * 1000,
+    smtpHost: env.SMTP_HOST || undefined,
+    smtpPort: readInteger(env, 'SMTP_PORT', 1025, 1),
   };
 }
 

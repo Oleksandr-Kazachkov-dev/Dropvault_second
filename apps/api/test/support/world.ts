@@ -51,22 +51,29 @@ export interface World {
   close(): Promise<void>;
 }
 
-/** Start the whole app against the test database with a fake clock. `config` overrides the environment settings. */
-export async function startWorld(config: Partial<AppConfig> = {}): Promise<World> {
+export interface ProviderOverride {
+  provide: unknown;
+  useValue: unknown;
+}
+
+/**
+ * Start the whole app against the test database with a fake clock. `config` overrides the environment settings;
+ * `overrides` replace providers that talk to the outside world (for example the mailer).
+ */
+export async function startWorld(config: Partial<AppConfig> = {}, overrides: ProviderOverride[] = []): Promise<World> {
   const pool = await createTestPool();
   await resetDatabase(pool);
   await migrateUp(pool, NOW);
   await seedIfEmpty(pool, { now: NOW, playerPassword: 'player-test-pass', adminPassword: 'admin-test-pass' });
 
   const clock = new FakeClock(NOW);
-  const app = (
-    await Test.createTestingModule({ imports: [AppModule] })
-      .overrideProvider(APP_CONFIG)
-      .useValue({ ...loadAppConfig(process.env), sweepIntervalMs: 0, reservationTtlMs: TTL_MS, ...config })
-      .overrideProvider(ClockService)
-      .useValue(clock)
-      .compile()
-  ).createNestApplication({ rawBody: true });
+  let builder = Test.createTestingModule({ imports: [AppModule] })
+    .overrideProvider(APP_CONFIG)
+    .useValue({ ...loadAppConfig(process.env), sweepIntervalMs: 0, reservationTtlMs: TTL_MS, ...config })
+    .overrideProvider(ClockService)
+    .useValue(clock);
+  for (const { provide, useValue } of overrides) builder = builder.overrideProvider(provide).useValue(useValue);
+  const app = (await builder.compile()).createNestApplication({ rawBody: true });
   await app.listen(0, '127.0.0.1');
   const url = await app.getUrl();
 

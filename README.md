@@ -45,7 +45,9 @@ offers in every drop state, both stock types); on later starts both steps are sk
 | `SWEEP_INTERVAL_MS` | `5000` | How often each api instance releases due holds. `0` turns the timer off; due holds are still released when a reserve or a read touches them. |
 | `WEBHOOK_SECRET_FILE` | unset in code, set in `docker-compose.yml` | File holding the webhook signing secret (shared with the payment mock). Unset, every webhook is refused with 401. |
 | `PAYMENT_PROVIDER_URL` | unset in code, set in `docker-compose.yml` | Where the api registers payments (the payment mock). Unset or unreachable, checkout answers 502 and the hold keeps running. |
-| `WEB_PUBLIC_URL` | unset in code, set in `docker-compose.yml` | Public address of the web app; the provider sends the buyer back to `<WEB_PUBLIC_URL>/checkout/return?payment=<id>`. |
+| `WEB_PUBLIC_URL` | unset in code, set in `docker-compose.yml` | Public address of the web app; the provider sends the buyer back to `<WEB_PUBLIC_URL>/checkout/return?payment=<id>`, and gift mails link to `<WEB_PUBLIC_URL>/claim/<token>`. |
+| `GIFT_CLAIM_TTL_HOURS` | `72` | How long a gift claim link works after the purchase is confirmed. Whole hours, at least 1. |
+| `SMTP_HOST` / `SMTP_PORT` | unset in code (port `1025`), set to Mailpit in `docker-compose.yml` | Mail server for gift links. Plain SMTP with no login, for the local mail catcher only. Unset, no mail is sent and the gift still shows in My purchases. |
 
 ## Payment mock
 
@@ -65,6 +67,23 @@ checked before anything else, each event id is applied once however often it is 
 `refund_required` are final, and a success that arrives after the hold expired creates no order and moves no
 stock. The mock has no refund operation, so a late payment is only marked `refund_required`; nothing returns the
 money.
+
+## Gifts, receipts and My purchases
+
+A purchase made for another player (their username in `recipient` when reserving) is a gift. When the payment
+is confirmed, the recipient gets a claim link by mail (read it in Mailpit at http://127.0.0.1:58025; the
+address is `<username>@players.dropvault.test`) and the gift is already listed in their My purchases
+(`GET /me/purchases`, shown as `giftFrom`; the buyer sees `giftTo`).
+
+- **Claim link:** `<WEB_PUBLIC_URL>/claim/<token>`, opened by the signed-in recipient, calls `POST /gifts/claim`.
+  It works once and stops working 72 hours after the purchase (`GIFT_CLAIM_TTL_HOURS`). Anyone else, including
+  the buyer, gets 404; a second claim or an expired link gets 410.
+- **Receipts:** every confirmed order has a receipt with a random 22-character ID (`GET /receipts/:id`). Only the
+  buyer and the recipient can open it; everyone else gets 404.
+- **A late payment** (the success arrived after the hold expired, see `DECISIONS.md` decision 5) appears in the
+  buyer's `GET /me/purchases` as `refund_required`, with no order and no receipt.
+- **Mail is best effort:** it is sent once after the order is saved and is not retried. If it fails, the gift
+  is still in the recipient's My purchases and the failure is logged without the token.
 
 ## Test logins
 

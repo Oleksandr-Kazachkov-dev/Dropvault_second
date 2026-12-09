@@ -193,7 +193,7 @@ The stack is started with `docker compose up -d --build`, and the browser goes t
 - [x] Task 5: Inventory, reservations, limits, expiry
 - [x] Task 6: Payment mock provider
 - [x] Task 7: Checkout, webhooks, payment state machine, orders, receipts
-- [ ] Task 8: Gifts, claim links, My purchases
+- [x] Task 8: Gifts, claim links, My purchases
 - [ ] Task 9: Back-office API
 - [ ] Task 10: Four proof tests and the verify skill
 - [ ] Task 11: Web theme, component layer, shell, login, catalog
@@ -201,7 +201,7 @@ The stack is started with `docker compose up -d --build`, and the browser goes t
 - [ ] Task 13: Web back office
 - [ ] Task 14: Docs and final verification
 
-**Total Tasks:** 14 | **Completed:** 7 | **Remaining:** 7
+**Total Tasks:** 14 | **Completed:** 8 | **Remaining:** 6
 
 ## Implementation Tasks
 
@@ -542,10 +542,15 @@ The stack is started with `docker compose up -d --build`, and the browser goes t
 
 **Definition of Done:**
 
-- [ ] Player B gets 404 on player A's receipt. B's `/me/purchases` contains none of A's orders, unless B is the gift recipient, in which case it shows `giftFrom = A`.
-- [ ] Claim by the recipient gives 200. A second claim gives 410 `GIFT_ALREADY_CLAIMED`. Another player using a valid token gives 404, and the token stays unclaimed. Claiming at `expires_at` (FakeClock) gives 410 `GIFT_EXPIRED`.
-- [ ] After a gift purchase in the running stack, the Mailpit API (`GET 127.0.0.1:58025/api/v1/messages`) shows one message to player2 with a `/claim/` link, and `docker compose logs api` contains no token.
-- [ ] Verify: `docker compose run --rm --build test npm run test -w apps/api -- test/purchases-gifts.int.test.ts`
+- [x] Player B gets 404 on player A's receipt. B's `/me/purchases` contains none of A's orders, unless B is the gift recipient, in which case it shows `giftFrom = A`.
+- [x] Claim by the recipient gives 200. A second claim gives 410 `GIFT_ALREADY_CLAIMED`. Another player using a valid token gives 404, and the token stays unclaimed. Claiming at `expires_at` (FakeClock) gives 410 `GIFT_EXPIRED`.
+- [x] After a gift purchase in the running stack, the Mailpit API (`GET 127.0.0.1:58025/api/v1/messages`) shows one message to player2 with a `/claim/` link, and `docker compose logs api` contains no token.
+- [x] Verify: `docker compose run --rm --build test npm run test -w apps/api -- test/purchases-gifts.int.test.ts`
+- Deviations from the Key Decisions: `nodemailer ^10.6.6` is the one new dependency (its own types, no runtime dependencies, Node 20 or newer; only the lockfile was updated on the host). `AppConfig` gained `giftClaimTtlMs` (`GIFT_CLAIM_TTL_HOURS`), `smtpHost`, `smtpPort` (compose already set `SMTP_*`). Everything the mail needs, the token and the names, is produced inside the confirmation transaction as a `NewGift`, so after commit `WebhookService.apply` only calls `GiftsService.deliver(gift)`. That call is **not awaited**, so the provider's webhook never waits for a mail server; a failure is logged as `gift mail failed for order <id> (<error name>)`, never with the token or the error message. Players have no stored email, so the address is derived as `<username>@players.dropvault.test`. A purchase for oneself creates no gift and no mail. `GET /me/purchases` rows carry `orderId`, `paymentId`, `amountCents`, `currency` as well; `POST /gifts/claim` returns `{claimedAt, purchase}`; `GET /receipts/:id` answers 404 for a malformed id as well as for someone else's receipt, and `/me/purchases` and the claim are player-only (admin gets 403). `startWorld(config, overrides)` can now replace providers (the tests replace the mailer with a recording fake).
+- Verified by mutation (each failed a named test at the mutated behaviour, then restored byte for byte with `cmp`): the ownership filter of the purchases list (the player saw all 480 rows), the receipt-only ownership check, the refund rows being buyer-only, claim expiry boundary (`>=`), `claimed_at IS NULL` (second claim and ten parallel claims both succeeded), the recipient check on claim, gift creation for self-purchases, the token in a log line, the `.catch` on the mail promise, and the `player` role on claim. **Not independently proven:** the gift row sharing the order's transaction (it uses the same client, so it is structural), the `gifts_token_hash_check` that stops a plain token being stored (a database constraint), and the direction of `giftFrom` / `giftTo` beyond the assertions on one gift.
+- Corrections while testing: my first claim test expected the buyer to get `GIFT_ALREADY_CLAIMED` on a claimed gift; the code was right (the plan says another player's token is `404`, which also hides the claim state), so the test changed. The admin session (12 h) expired when the test moved the fake clock 72 h for the expiry boundary, giving 401 before the role check, so the guard checks run before the jump. Three repeat runs without `--build` used the image from the last mutation batch and showed the two mutant failures again; rebuilt, they are 4 of 4 three times in a row. Repeat and mutation runs now always use `--build`.
+- Live check on the compose stack (api rebuilt with nodemailer and real SMTP to Mailpit): alice reserved 2 for bob and paid, the mock delivered the success twice (both 200) and Mailpit holds exactly one message, to `bob@players.dropvault.test`, subject "alice sent you a gift on DropVault", with the claim link. carol and alice (the buyer) get 404 on that token, bob sees the gift in My purchases before claiming (`giftFrom alice`), claims with 200, a second claim is `GIFT_ALREADY_CLAIMED`, bob reads the receipt (200) and carol gets 404. The real token appears in 0 of the 45 api log lines.
+- Results (fresh): typecheck 0, lint 0, api 64 tests (the Task 8 file repeated 3× green), payment-mock 8 tests.
 
 ### Task 9: Back-office API
 

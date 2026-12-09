@@ -4,6 +4,7 @@ import type { Pool, PoolClient } from 'pg';
 import { ClockService } from '../clock/clock.service.js';
 import { PG_POOL } from '../db/database.module.js';
 import { withTransaction } from '../db/tx.js';
+import { GiftsService, type NewGift } from '../gifts/gifts.service.js';
 import { ApiError } from '../http/api-error.js';
 import { InventoryService } from '../inventory/inventory.service.js';
 import type { WebhookEventDto } from './dto.js';
@@ -32,12 +33,14 @@ export class WebhookService {
     @Inject(PG_POOL) private readonly pool: Pool,
     private readonly clock: ClockService,
     private readonly inventory: InventoryService,
+    private readonly gifts: GiftsService,
   ) {}
 
   /**
    * Handle one verified webhook event. The caller has already checked the signature.
    * Each event id is stored once, so a redelivery only counts itself. Everything else, the state change, the sale
-   * of the held units and the order, happens in one transaction in the lock order of decision 2.
+   * of the held units, the order and, for a gift, its claim token, happens in one transaction in the lock order of
+   * decision 2. The gift mail goes out only after that transaction has committed.
    */
   async apply(event: WebhookEventDto): Promise<void> {
     const now = await this.clock.now();
@@ -45,7 +48,7 @@ export class WebhookService {
     const payment = found.rows[0];
     if (!payment) throw new ApiError(404, 'PAYMENT_NOT_FOUND', 'Payment not found');
 
-    await withTransaction(this.pool, async (client) => {
+    const gift = await withTransaction(this.pool, async (client): Promise<NewGift | null> => {
       // Lock 1: the event row. A concurrent copy of the same event waits here, then sees it already exists.
       const inserted = await client.query(
         `INSERT INTO webhook_events (event_id, payment_id, type, payload, delivery_count, outcome, first_received_at, last_received_at)
@@ -60,14 +63,16 @@ export class WebhookService {
         );
         // The same id for a different payment is not a redelivery. Refuse it rather than count it.
         if (counted.rowCount === 0) throw new ApiError(409, 'EVENT_ID_REUSED', 'This event id belongs to another payment');
-        return;
+        return null;
       }
-      const outcome = await this.applyNew(client, event, payment, now);
-      await client.query('UPDATE webhook_events SET outcome = $2::text WHERE event_id = $1::text', [event.eventId, outcome]);
+      const applied = await this.applyNew(client, event, payment, now);
+      await client.query('UPDATE webhook_events SET outcome = $2::text WHERE event_id = $1::text', [event.eventId, applied.outcome]);
+      return applied.gift;
     });
+    if (gift) this.gifts.deliver(gift);
   }
 
-  private async applyNew(client: PoolClient, event: WebhookEventDto, payment: PaymentRow, now: Date): Promise<WebhookOutcome> {
+  private async applyNew(client: PoolClient, event: WebhookEventDto, payment: PaymentRow, now: Date): Promise<{ outcome: WebhookOutcome; gift: NewGift | null }> {
     // Lock 3: the reservation. Expiry, checkout and every webhook for this hold pass through this one row lock.
     const locked = await client.query<HoldRow>(
       'SELECT id, offer_id, quantity, status, expires_at, buyer_id, recipient_id FROM reservations WHERE id = $1::uuid FOR UPDATE',
@@ -78,7 +83,7 @@ export class WebhookService {
     const current = ((await client.query<{ status: PaymentStatus }>('SELECT status FROM payments WHERE id = $1::uuid', [payment.id])).rows[0] as { status: PaymentStatus }).status;
 
     // What the provider says was paid has to be what we asked it to charge; anything else changes nothing.
-    if (event.amountCents !== payment.amount_cents || event.currency !== payment.currency) return 'mismatch';
+    if (event.amountCents !== payment.amount_cents || event.currency !== payment.currency) return { outcome: 'mismatch', gift: null };
 
     let holdActive = hold.status === 'active' && hold.expires_at.getTime() > now.getTime();
     if (hold.status === 'active' && !holdActive) {
@@ -95,12 +100,15 @@ export class WebhookService {
       const updated = await client.query('UPDATE payments SET status = $2::text, updated_at = $3::timestamptz WHERE id = $1::uuid AND status = $4::text', [payment.id, transition.next, now.toISOString(), current]);
       if (updated.rowCount !== 1) throw new Error(`Payment ${payment.id} changed while its reservation was locked`);
     }
-    if (transition.effect === 'confirm') await this.createOrder(client, hold, payment, now);
-    return transition.outcome;
+    const gift = transition.effect === 'confirm' ? await this.createOrder(client, hold, payment, now) : null;
+    return { outcome: transition.outcome, gift };
   }
 
-  /** Confirm the hold and write the order and its receipt. The UNIQUE constraints on orders are the backstop for "at most one". */
-  private async createOrder(client: PoolClient, hold: HoldRow, payment: PaymentRow, now: Date): Promise<void> {
+  /**
+   * Confirm the hold and write the order and its receipt, plus the claim token when the order is a gift (the
+   * recipient is not the buyer). The UNIQUE constraints on orders are the backstop for "at most one".
+   */
+  private async createOrder(client: PoolClient, hold: HoldRow, payment: PaymentRow, now: Date): Promise<NewGift | null> {
     const confirmed = await client.query("UPDATE reservations SET status = 'confirmed', updated_at = $2::timestamptz WHERE id = $1::uuid AND status = 'active'", [hold.id, now.toISOString()]);
     if (confirmed.rowCount !== 1) throw new Error(`Reservation ${hold.id} was not active when its payment succeeded`);
     const order = await client.query<{ id: string }>(
@@ -109,6 +117,9 @@ export class WebhookService {
       [payment.id, hold.id, hold.offer_id, hold.buyer_id, hold.recipient_id, hold.quantity, now.toISOString()],
     );
     // 16 random bytes in base64url: 22 characters, unguessable, not derived from anything an outsider can see.
-    await client.query('INSERT INTO receipts (id, order_id, created_at) VALUES ($1::text, $2::uuid, $3::timestamptz)', [randomBytes(16).toString('base64url'), order.rows[0]?.id, now.toISOString()]);
+    const orderId = (order.rows[0] as { id: string }).id;
+    await client.query('INSERT INTO receipts (id, order_id, created_at) VALUES ($1::text, $2::uuid, $3::timestamptz)', [randomBytes(16).toString('base64url'), orderId, now.toISOString()]);
+    if (hold.recipient_id === hold.buyer_id) return null;
+    return this.gifts.createGift(client, { id: orderId, buyerId: hold.buyer_id, recipientId: hold.recipient_id, offerId: hold.offer_id, quantity: hold.quantity }, now);
   }
 }
