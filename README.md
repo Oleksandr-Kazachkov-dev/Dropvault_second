@@ -47,10 +47,10 @@ not measured.
 
 | Variable | Default | Effect |
 |---|---|---|
-| `VERIFY_MODE` | off in code, `true` in `docker-compose.yml` | Turns on the admin-only `/admin/test/*` hooks the proof tests use (bulk test players, a shared clock offset). Off, those routes return 404 and business time is plain system time. |
+| `VERIFY_MODE` | off in code, `true` in `docker-compose.yml` | Turns on the admin-only `/admin/test/*` hooks the proof tests use (bulk test players, a shared clock offset). Off, those routes return 404 and business time is plain system time. While the shared clock is moved forward, a hold made at that time lasts longer in real time once the clock is put back (the proof that moves it puts it back); leave this off in production. |
 | `COOKIE_SECURE` | off | Adds the `Secure` flag to the session cookie. Set it to `true` when the api sits behind TLS. |
 | `REDIS_URL` | unset in code, set in `docker-compose.yml` | Redis for the catalog cache (static offer fields only, 60 s). Unset or unreachable, the catalog reads PostgreSQL and stays correct. |
-| `RESERVATION_TTL_SECONDS` | `420` | How long a reservation holds stock (7 minutes). Whole seconds, at least 1. Fixed when the hold is made; never extended. |
+| `RESERVATION_TTL_SECONDS` | `420` | How long a reservation holds stock (7 minutes). Whole seconds, at least 1. Fixed when the hold is made; never extended (the one exception is the `VERIFY_MODE` clock offset above). |
 | `SWEEP_INTERVAL_MS` | `5000` | How often each api instance releases due holds. `0` turns the timer off; due holds are still released when a reserve or a read touches them. |
 | `WEBHOOK_SECRET_FILE` | unset in code, set in `docker-compose.yml` | File holding the webhook signing secret (shared with the payment mock). Unset, every webhook is refused with 401. |
 | `PAYMENT_PROVIDER_URL` | unset in code, set in `docker-compose.yml` | Where the api registers payments (the payment mock). Unset or unreachable, checkout answers 502 and the hold keeps running. |
@@ -119,12 +119,14 @@ any call sends the player back there.
 ## Back office
 
 All `/admin/*` routes need a session of the `admin` role; anonymous callers get 401 and players get 403
-(a test walks every `/admin` route the app defines, so a new one cannot be left open). Log in as `admin`
-(see Test logins).
+(a test walks every `/admin` route the app defines, so a new one cannot be left open), except the four
+`/admin/test/*` hooks, which answer 404 to everyone while `VERIFY_MODE` is off. A second test walks every route
+outside the short public list (health, games, offers, login, logout) and expects 401 without a session. Log in as
+`admin` (see Test logins).
 
 | Route | Does |
 |---|---|
-| `POST /admin/drops` | Creates a drop: `gameId`, `name`, `category`, `priceCents`, `stockType` (`pooled` or `numbered`), `quantity`, `opensAt`, `endsAt` (ISO 8601 with a time zone), `perPlayerLimit`. A numbered drop gets serials `1..quantity`. The catalog shows it at once. Limits: price 1 to 1,000,000 cents, quantity 1 to 100,000 (pooled) or 10,000 (numbered), per-player limit 1 to 100, name 3 to 80 characters, `endsAt` after `opensAt`. Anything else is `400 VALIDATION_ERROR` naming the field. |
+| `POST /admin/drops` | Creates a drop: `gameId`, `name`, `category`, `priceCents`, `stockType` (`pooled` or `numbered`), `quantity`, `opensAt`, `endsAt` (for example `2026-12-10T10:00:00Z`: the extended ISO 8601 form with a time zone), `perPlayerLimit`. A numbered drop gets serials `1..quantity`. The catalog shows it at once. Limits: price 1 to 1,000,000 cents, quantity 1 to 100,000 (pooled) or 10,000 (numbered), per-player limit 1 to 100, name 3 to 80 characters, `endsAt` after `opensAt`. Anything else is `400 VALIDATION_ERROR` naming the field. |
 | `GET /admin/drops?state=` | Every drop with live counters and the server-computed state (`upcoming`, `live`, `sold_out`, `ended`), newest opening first. No paging. |
 | `GET /admin/drops/:id/stock` | `{stock, available, reserved, sold, state, serverNow}` for one drop, straight from PostgreSQL, for polling. |
 | `GET /admin/payments?offerId=&status=` | The 200 newest payments with player, recipient, quantity, serials, amount, status, order id and every webhook event (event id, type, delivery count, outcome, first and last received), newest event first. Serials are listed while the payment holds or owns them, so an expired unpaid hold shows none. |
@@ -163,7 +165,7 @@ It prints one line per proof with the stock numbers and exits 0 only if all pass
 ```
 PASS  proof 1  stock=50 sold=50 reserved=0 available=0  500 parallel reserve-and-pay attempts on 50 units: exactly 50 purchases, stock ends at 0
 PASS  proof 2  [2a] stock=10 sold=1 reserved=0 available=9  [2b] stock=100 sold=0 reserved=2 available=98  one serial has one winner; ...
-PASS  proof 3  stock=5 sold=1 reserved=0 available=4  a success delivered 3 times and a late failed after it give exactly 1 order and correct stock
+PASS  proof 3  [3a] stock=5 sold=1 reserved=0 available=4  [3b] stock=5 sold=1 reserved=0 available=4  a success delivered 3 times and a late failed after it give exactly 1 order and correct stock
 PASS  proof 4  stock=2 sold=0 reserved=2 available=0  with a controlled clock an unpaid hold expires, its units return to stock and another player takes them
 ALL PROOFS PASSED
 ```
@@ -173,7 +175,7 @@ ALL PROOFS PASSED
 3. The same success webhook three times, then a late failure: one order, `succeeded`, stock `sold=1`.
 4. An unpaid hold expires after the api clock is advanced, its units return to stock and another player reserves them.
 
-Each run leaves `[proof]` drops and `proof-...` players in the database; `docker compose down -v` resets everything.
+Each run leaves `[proof]` drops and players named `pf1-...`, `pf2a-...`, `pf2b-...`, `pf3-...`, `pf3b-...` and `pf4-...` in the database; `docker compose down -v` resets everything.
 In Claude Code the same run is the project skill `verify-dropvault` (`.claude/skills/verify-dropvault/SKILL.md`),
 which runs the command above and reports the table without editing anything.
 

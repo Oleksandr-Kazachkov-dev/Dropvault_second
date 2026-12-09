@@ -208,6 +208,11 @@ describe('catalog API', () => {
       'page=0',
       'priceMin=-1',
       'unknown=1',
+      'priceMin=99999999999',
+      'priceMax=2147483648',
+      `opensFrom=${encodeURIComponent('2026-365T00:00:00Z')}`,
+      `opensTo=${encodeURIComponent('2026-W01-1T00:00:00Z')}`,
+      `opensFrom=${encodeURIComponent('0000-01-01T00:00:00Z')}`,
     ];
     for (const query of bad) {
       const reply = await get<ErrorBody>(cached.url, `/offers?${query}`);
@@ -293,7 +298,12 @@ describe('catalog API', () => {
     expect(asBob.json.data.units.some((unit) => unit.mine)).toBe(false);
 
     const pooled = (await pool.query<{ id: string }>(`SELECT id FROM offers WHERE stock_type = 'pooled' LIMIT 1`)).rows[0]?.id;
-    for (const path of [`/offers/${numbered.id}/units?from=1&to=501`, `/offers/${numbered.id}/units?from=5&to=2`, `/offers/${pooled}/units`]) {
+    for (const path of [
+      `/offers/${numbered.id}/units?from=1&to=501`,
+      `/offers/${numbered.id}/units?from=5&to=2`,
+      `/offers/${pooled}/units`,
+      `/offers/${numbered.id}/units?from=99999999990&to=99999999999`,
+    ]) {
       expect((await get<ErrorBody>(cached.url, path)).status, path).toBe(400);
     }
   });

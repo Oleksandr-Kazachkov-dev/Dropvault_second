@@ -1,4 +1,5 @@
 import { ArrayMaxSize, ArrayMinSize, ArrayUnique, IsArray, IsInt, IsOptional, IsString, IsUUID, Length, Max, Min } from 'class-validator';
+import { MAX_INT4 } from '../catalog/dto.js';
 
 /** The most units one reservation can hold (decision 3). The reservations table enforces the same range. */
 export const MAX_QUANTITY = 10;
@@ -19,6 +20,7 @@ export class CreateReservationDto {
   @ArrayUnique()
   @IsInt({ each: true })
   @Min(1, { each: true })
+  @Max(MAX_INT4, { each: true })
   serials?: number[];
 
   /** Gift: the username of another player who will own the units. */

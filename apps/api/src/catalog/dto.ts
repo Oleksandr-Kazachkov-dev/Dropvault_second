@@ -5,6 +5,8 @@ import { DROP_STATES, type DropState } from './drop-state.js';
 export const CATEGORIES = ['currency_pack', 'skin', 'bundle', 'battle_pass'] as const;
 export const MAX_PAGE_SIZE = 100;
 export const MAX_SERIAL_WINDOW = 500;
+/** Largest value a 32-bit column holds; the SQL casts to `int`, so a bigger client number would be a 500 instead of a 400. */
+export const MAX_INT4 = 2_147_483_647;
 
 /** Accepts `?games=a&games=b` and `?games=a,b`. */
 function toList({ value }: { value: unknown }): unknown {
@@ -12,8 +14,13 @@ function toList({ value }: { value: unknown }): unknown {
   return parts ? parts.flatMap((part) => String(part).split(',')).filter((part) => part !== '') : value;
 }
 
-/** An ISO-8601 instant with an explicit zone, so the same text means the same moment on every server. */
-export const INSTANT_WITH_ZONE = /(Z|[+-]\d{2}:\d{2})$/;
+/**
+ * An instant in the extended ISO-8601 form with an explicit zone, so the same text means the same moment on every
+ * server and `new Date` reads it exactly as PostgreSQL does. A strict ISO-8601 check alone also accepts ordinal and
+ * week dates, a leap second and year 0000, which `new Date` or the column then refuse; years run from 1000.
+ */
+export const INSTANT_WITH_ZONE = /^[1-9]\d{3}-\d{2}-\d{2}T([01]\d|2[0-3]):[0-5]\d(:[0-5]\d(\.\d+)?)?(Z|[+-]([01]\d|2[0-3]):[0-5]\d)$/;
+export const INSTANT_MESSAGE = 'must be a date and time with a time zone, for example 2026-12-10T10:00:00Z';
 
 export class ListOffersQuery {
   @IsOptional()
@@ -32,12 +39,14 @@ export class ListOffersQuery {
   @Type(() => Number)
   @IsInt()
   @Min(0)
+  @Max(MAX_INT4)
   priceMin?: number;
 
   @IsOptional()
   @Type(() => Number)
   @IsInt()
   @Min(0)
+  @Max(MAX_INT4)
   priceMax?: number;
 
   @IsOptional()
@@ -46,12 +55,12 @@ export class ListOffersQuery {
 
   @IsOptional()
   @IsISO8601({ strict: true })
-  @Matches(INSTANT_WITH_ZONE, { message: 'opensFrom must include a time zone, for example Z' })
+  @Matches(INSTANT_WITH_ZONE, { message: `opensFrom ${INSTANT_MESSAGE}` })
   opensFrom?: string;
 
   @IsOptional()
   @IsISO8601({ strict: true })
-  @Matches(INSTANT_WITH_ZONE, { message: 'opensTo must include a time zone, for example Z' })
+  @Matches(INSTANT_WITH_ZONE, { message: `opensTo ${INSTANT_MESSAGE}` })
   opensTo?: string;
 
   @IsOptional()
@@ -78,11 +87,13 @@ export class UnitsQuery {
   @Type(() => Number)
   @IsInt()
   @Min(1)
+  @Max(MAX_INT4)
   from?: number;
 
   @IsOptional()
   @Type(() => Number)
   @IsInt()
   @Min(1)
+  @Max(MAX_INT4)
   to?: number;
 }

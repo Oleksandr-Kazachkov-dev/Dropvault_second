@@ -1,9 +1,18 @@
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { ApiRequestError, apiFetch } from './client';
 import type { DropState } from '../ui';
 import type { AdminDrop, AdminPayment, CreateDropInput, Game, OfferDetail, OfferPage, Payment, PaymentStatus, Purchase, Receipt, Reservation, ReserveInput, SessionUser, UnitWindow } from './types';
 
 const ME_KEY = ['me'] as const;
+
+/**
+ * Drop every cached answer except `me`: they belonged to whoever was signed in. Called when that person signs out,
+ * when a 401 shows the session ended, and when someone signs in, so the next user never sees the previous one's
+ * purchases or receipts. (client.clear() would detach the watchers from `me`.)
+ */
+export function forgetUserData(client: QueryClient): void {
+  client.removeQueries({ predicate: (query) => query.queryKey[0] !== ME_KEY[0] });
+}
 
 /** The signed-in user, or null when nobody is signed in. Never throws for "not signed in". */
 export function useMe() {
@@ -27,6 +36,7 @@ export function useLogin() {
   return useMutation({
     mutationFn: (credentials: { username: string; password: string }) => apiFetch<SessionUser>('/auth/login', { method: 'POST', body: credentials, redirectOn401: false }),
     onSuccess: (user) => {
+      forgetUserData(client);
       client.setQueryData(ME_KEY, user);
     },
   });
@@ -36,11 +46,10 @@ export function useLogout() {
   const client = useQueryClient();
   return useMutation({
     mutationFn: () => apiFetch<{ loggedOut: true }>('/auth/logout', { method: 'POST', redirectOn401: false }),
-    // Only a confirmed sign-out forgets the user. `me` is updated in place so the pages watching it redirect; every other
-    // cached answer belonged to that user and is dropped. (client.clear() would detach the watchers from `me`.)
+    // Only a confirmed sign-out forgets the user. `me` is updated in place so the pages watching it redirect.
     onSuccess: () => {
       client.setQueryData(ME_KEY, null);
-      client.removeQueries({ predicate: (query) => query.queryKey[0] !== ME_KEY[0] });
+      forgetUserData(client);
     },
   });
 }

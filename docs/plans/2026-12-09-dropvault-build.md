@@ -3,7 +3,7 @@
 Created: 2026-12-09
 Author: sashacazachcov91@gmail.com
 Agent: Claude Code
-Status: PENDING
+Status: COMPLETE
 Approved: Yes
 Iterations: 1
 Worktree: No
@@ -200,9 +200,9 @@ The stack is started with `docker compose up -d --build`, and the browser goes t
 - [x] Task 12: Web player flows
 - [x] Task 13: Web back office
 - [x] Task 14: Docs and final verification
-- [ ] Task 15: Fix the findings of the adversarial review
+- [x] Task 15: Fix the findings of the adversarial review
 
-**Total Tasks:** 15 | **Completed:** 14 | **Remaining:** 1
+**Total Tasks:** 15 | **Completed:** 15 | **Remaining:** 0
 
 ## Implementation Tasks
 
@@ -799,7 +799,7 @@ Added in verify iteration 1. The owner started an adversarial review at the veri
 
 **Files:**
 
-- Modify: `apps/api/src/reservations/reservations.service.ts`, `reservations/dto.ts`, `reservations/expiry.sweeper.ts`, `payments/webhook.service.ts`, the matching tests in `apps/api/test/`, `proof/test/3-webhook-idempotency.proof.test.ts` (+ `proof/src/client.ts` only if needed), `DECISIONS.md`, `README.md`, `AI_LOG.md`, this plan. Pass 2 findings add their own files below once checked.
+- Modify: `apps/api/src/reservations/reservations.service.ts`, `reservations/dto.ts`, `reservations/expiry.sweeper.ts`, `payments/webhook.service.ts`, the matching tests in `apps/api/test/`, `proof/test/3-webhook-idempotency.proof.test.ts` (+ `proof/src/client.ts` only if needed), `DECISIONS.md`, `README.md`, `AI_LOG.md`, this plan. Pass 2 added: `apps/api/src/catalog/dto.ts`, `admin/dto.ts`, `auth/auth.service.ts`, `main.ts`, `apps/api/test/catalog.int.test.ts`, `admin.int.test.ts`, `auth.int.test.ts`, `apps/web/nginx.conf`, `apps/web/src/api/hooks.ts`, `app/App.tsx`, `ui/theme.ts`, `ui/DateTimeRangeFilter.tsx`, `docker-compose.yml`, `.claude/skills/verify-dropvault/SKILL.md`.
 
 **Key Decisions / Notes:**
 
@@ -809,17 +809,30 @@ Added in verify iteration 1. The owner started an adversarial review at the veri
 - **F7 (event id reused with another body), fix:** a redelivery must carry the same `type`; otherwise 409 `EVENT_ID_REUSED`.
 - **F8 (verify-mode clock can move backwards) and F12 (a gift counts toward the recipient, so a hostile player can use up their limit, and the recipient lookup reveals which usernames exist):** documented, not changed. F12 follows the brief and invariant 4; a consent step and rate limiting are listed as not built.
 
+**Pass 2 (authorization, web, infra), each finding re-checked against the code. IDs are the pass 2 report's (F-nn):**
+
+- **F-01 fixed (anonymous 500s):** priceMin/priceMax and the serial window had no upper bound before an `::int` cast, and strict ISO 8601 accepts ordinal and week dates and year 0000 that `new Date` or the column refuse. Now `MAX_INT4` (shared with the reservation serials) and one stricter instant format (`INSTANT_WITH_ZONE`, years from 1000). RED: the four payloads from the report gave 500 in the catalog and admin tests; the date cases were also seen failing with the old format check put back.
+- **F-03 fixed (unbounded Redis key space):** `--maxmemory 128mb --maxmemory-policy allkeys-lru` in compose (live `config get` shows 134217728 and `allkeys-lru`), plus the bounds from F-01. Not load-tested.
+- **F-05 fixed (claim token in the nginx log):** `/claim/` is served by its own location with `access_log off` and `rewrite ... break` (a `try_files` fallback would redirect internally and log it), and every response sends `Referrer-Policy: no-referrer` so the page's own requests do not repeat the address. Live: a made-up token left 0 log lines while a control path left 1. Browser: no request from the claim page carried a referer, and the same page with the header stripped did (2 requests), which left the control token in the log twice and the real token 0 times.
+- **F-07 fixed (previous user's cache survives a 401 and a new login):** `forgetUserData` in `hooks.ts`, used by logout, the 401 handler and login. Browser: after a server-side session end and a new sign-in, none of the previous user's 115 cached offer names were on screen; without the fix they were (seen failing, then the fix restored and the web image rebuilt).
+- **F-09 partly fixed:** nginx sends `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, hides its version; the api no longer sends `X-Powered-By` (both seen with `curl -I`). A content-security policy and HSTS are not built (the component library writes inline styles; HSTS needs TLS); documented.
+- **F-11 fixed (timing oracle for verify-mode names):** an unknown name and an account without a usable password both verify against the dummy hash; such an account is refused whatever is sent. The test sends the dummy hash's own password and was seen failing (200) with the refusal removed. The timing itself is not asserted (a timing test would be flaky); it follows from one scrypt on every path.
+- **F-12 fixed (input border contrast):** `CONTROL_LINE` `#667285` for text fields and the range trigger. Measured in Chrome on the rendered pixels: 3.82:1 on a field, 3.97:1 on the trigger (it was 1.2 to 1.4:1; WCAG 1.4.11 asks 3:1).
+- **F-13 fixed in part:** a second route walk expects 401 without a session on every route outside an explicit public list (seen failing, 403 instead of 401, with the session guard removed from one controller). Not done: a CORS-refusal test and an automated claim-log test (checked by hand and in the browser instead), automated tests for `apps/web` (already stated in the README), and the proof harness `afterAll` that can mask a failed admin login.
+- **F-02, F-04, F-06, F-08, F-10 not changed, documented in `DECISIONS.md`:** F-02 (login rate limit and scrypt thread-pool starvation) is a new subsystem and is in the not-built list with the thread-pool and `trust proxy` details; F-04 (a gift uses up the recipient's limit, recipient lookup reveals usernames) follows the brief and CLAUDE.md invariant 4, and the reviewer's suggestion (count a gift toward the buyer until claimed) contradicts that invariant, so it is for the owner to decide; F-06 (sessions never purged) and F-10 (api image carries dev dependencies, Redis without a password, the webhook secret file is world-readable inside a shared volume that the mock must read, `.dockerignore` lacks `.env*`) are housekeeping with no correctness effect today; F-08 (`VERIFY_MODE` and the mock on in compose) is the owner's earlier choice recorded in `AI_LOG.md`, and `DECISIONS.md` now says a deployment must not copy it.
+- **Claims corrected:** C-1 (the token is not in a log: now true and described), C-2 (player names `pf1-` and so on), C-3 (`/admin/test/*` answers 404 when `VERIFY_MODE` is off), C-4 (casts versus overflow; the date format), C-5 (`[3a]`/`[3b]` in README and the verify skill).
+
 **Definition of Done:**
 
-- [ ] F2: a serial outside the 32-bit range is a 400, with a test that failed before the fix.
-- [ ] F1: a test holds the due hold's row lock, reserves for the same recipient and is refused with `LIMIT_EXCEEDED`; it failed before the fix and fails again with the fix removed.
-- [ ] F3: a test buys the full limit through a webhook and is refused on the next reserve; it fails with `'confirmed'` removed from the count.
-- [ ] F4: both race outcomes (sweeper first, webhook first) are proven deterministically, and the 50-race test no longer claims more than it asserts.
-- [ ] F5, F6, F7: guards in place with tests (F6 and F7 failed first); F5 is covered by the existing late-failed-after-succeeded tests and a mutation check.
-- [ ] F9: proof 3 gains a concurrent-duplicates case. F10: no `.every` on a possibly empty list. F11: one mixed-traffic test on a hot offer.
-- [ ] Written claims corrected (`DECISIONS.md`, `README.md`), with a new own-KPI query for orders whose payment is not `succeeded`.
-- [ ] Pass 2 findings checked one by one: each fixed with a test, or recorded here with the reason it was not.
-- [ ] Full re-verification on the fixed code: typecheck, lint, build, api and payment-mock suites, proofs 3 times, browser drivers, scoped re-review.
+- [x] F2: a serial outside the 32-bit range (3,000,000,000 and 1e21) is a 400, with tests that failed before the fix (500).
+- [x] F1: a test holds the due hold's row lock from a second connection, reserves for the same recipient and is refused with `LIMIT_EXCEEDED`; it failed before the fix (201) and passes after it. (The mutation of removing `'active'`-when-due from the count was proven in the previous window, restored byte for byte.)
+- [x] F3: a test buys the full limit through a webhook and is refused on the next reserve; it fails with `'confirmed'` removed from the count (mutation seen, restored).
+- [x] F4: both race outcomes (sweeper first gives a refund flag, webhook first gives an order) are proven deterministically, and the 50-race test says it asserts consistency, not a split.
+- [x] F5, F6, F7: guards in place with tests (F6 and F7 failed first); F5 is covered by the late-failed-after-succeeded tests and a mutation check (two orders under a `failed` payment without the clause, none with it). The dev-database row it had left (payment `4a9964cc-...`, `failed` with an order) is repaired with a guarded single-row UPDATE; the new third own-KPI query now returns 0.
+- [x] F9: proof 3 gains `[3b]`, three copies of one success sent at the same moment (exactly 1 order, `sold=1 reserved=0`); it ran 3 times in a row. F10: the `.every` assertions are exact lists. F11: one mixed-traffic test (20 holders paying, 6 sweepers and 20 newcomers on one offer at the expiry instant), seen failing with the `sell` call removed (`reserved` 34 against 20 active holds) and restored byte for byte.
+- [x] Written claims corrected (`DECISIONS.md`, `README.md`, the verify skill), with a new own-KPI query for orders whose payment is not `succeeded`; its numbers were re-run on the dev database after the proofs (0, 0, 0, and 0 offers over stock).
+- [x] Pass 2 findings checked one by one: see the list above (fixed with a test or a measured check, or recorded with the reason it was not).
+- [x] Full re-verification on the fixed code: typecheck 0, lint 0, build 0, api 77 tests in 10 files and payment-mock 8 tests, proofs 3 times in a row (all four proofs each time, proof 3 now `[3a]` and `[3b]`), browser drivers 138 of 138 plus the targeted pass 2 checks (9 of 9), and the changes review of this diff (`changes-review` sub-agent, agent mode, staged `git diff HEAD`, 24 files): compliance high, quality high, goal achieved, 9 of 10 truths verified, no must-fix or should-fix finding; the one open truth and the one suggestion were this same line, which the fresh runs above close.
 
 ## E2E Results
 
@@ -841,7 +854,9 @@ Design Notes: `impeccable` is not installed, so the design-quality detector was 
 
 **Automated checks (fresh, on the final code):** typecheck 0, lint 0, build 0, api 71 tests in 10 files and payment-mock 8 tests all passing, proof suite passing again after the last change (and three runs in a row before it). Browser: 138 of 138 checks across TS-001 to TS-007.
 
-**Changes review (`changes-review` sub-agent, agent mode, committed range `9e05208..HEAD`, 170 files):** compliance high, quality high, goal achieved, 13 of 16 truths verified, 3 uncertain. One finding, `should_fix`: `seed.ts` writes `sold` counters and sold units directly, outside `InventoryService`, which CLAUDE.md invariant 3 forbids ("no other file changes stock counters or unit status"). **Disposition: confirmed as a real deviation, not fixed in code, flagged for the owner.** The seed bulk-loads about a thousand historical purchase rows in set-based inserts; routing it through `InventoryService` means rewriting it as per-order hold-and-sell calls at past timestamps, which changes inventory write semantics that CLAUDE.md says to confirm with the owner first. What I did instead: the exception is stated openly in `DECISIONS.md` (decisions 1 and 2) and now also in the code as a `SHORTCUT:` marker on `buildRows` naming the ceiling and the trigger (comment only, no behaviour change). The unsafe case is bounded: the seed runs once before any request, and `offers_counters_check` and `units_holder_check` validate every inserted row. The owner's choices are to accept the exception and add a named seed exception to CLAUDE.md (an owner file, not edited here), or to have the seed refactored through `InventoryService`.
+**Iteration 2 (after the owner's adversarial review and "fix the findings"; Task 15):** typecheck 0, lint 0, build 0; api 77 tests in 10 files and payment-mock 8 tests passing; the proof suite 3 times in a row (all four proofs each time, with proof 3 as `[3a]` and `[3b]`); browser drivers 138 of 138 (34 + 69 + 35) plus 9 targeted checks for the web and nginx fixes, including a control that fails when the guard is removed; the own-KPI queries on the dev database return 0, 0, 0 and 0 offers over stock. The stack was rebuilt from the final code (`docker compose up -d --build`). Changes review of the staged diff (24 files): compliance high, quality high, goal achieved, no must-fix or should-fix finding. **Not verified in this iteration:** anything under load (no load test was run), the login flood and Redis key growth from pass 2 (reasoned, not run), and the timing of the login path (no timing test; one scrypt on every path follows from the code).
+
+**Changes review of iteration 1 (`changes-review` sub-agent, agent mode, committed range `9e05208..HEAD`, 170 files):** compliance high, quality high, goal achieved, 13 of 16 truths verified, 3 uncertain. One finding, `should_fix`: `seed.ts` writes `sold` counters and sold units directly, outside `InventoryService`, which CLAUDE.md invariant 3 forbids ("no other file changes stock counters or unit status"). **Disposition: confirmed as a real deviation, not fixed in code, flagged for the owner.** The seed bulk-loads about a thousand historical purchase rows in set-based inserts; routing it through `InventoryService` means rewriting it as per-order hold-and-sell calls at past timestamps, which changes inventory write semantics that CLAUDE.md says to confirm with the owner first. What I did instead: the exception is stated openly in `DECISIONS.md` (decisions 1 and 2) and now also in the code as a `SHORTCUT:` marker on `buildRows` naming the ceiling and the trigger (comment only, no behaviour change). The unsafe case is bounded: the seed runs once before any request, and `offers_counters_check` and `units_holder_check` validate every inserted row. The owner's choices are to accept the exception and add a named seed exception to CLAUDE.md (an owner file, not edited here), or to have the seed refactored through `InventoryService`.
 
 **Plan compliance (own audit):** every task's files exist and are non-stub; the one planned file not created is `RequireAdmin.tsx` (documented deviation, `RequireAuth role="admin"` is reused). There is no `## Goal Verification` section in this plan, so the goal check is the Summary goal and each task's Definition of Done, all ticked with evidence. Risk mitigations evidenced: pool max 20 and its decision (`db/pool.ts`), one lock order with concurrent tests, the clock offset only under `VERIFY_MODE` and reset in proof 4's `afterAll`, the MUI X Pro ban in `eslint.config.mjs`, the Claude-was-wrong case cited, and the DECISIONS claims re-checked by an independent audit. Shortcut markers in the code (all name a ceiling and a trigger): `payment-mock/src/store.ts`, `purchases.service.ts` (no paging), `expiry.sweeper.ts` (one transaction per hold), `admin.service.ts` (no paging), `gifts/mailer.ts` (plain SMTP), `gifts.service.ts` (mail sent once), and the new one on the seed.
 

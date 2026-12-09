@@ -52,8 +52,9 @@ services:
   redis:
     image: redis:7-alpine
     restart: unless-stopped
-    # Cache only: losing it must never affect correctness, so no persistence.
-    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    # Cache only: losing it must never affect correctness, so no persistence, and a size cap with least-recently-used
+    # eviction, because the catalog cache key comes from the request's filters and a client can make endless keys.
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "128mb", "--maxmemory-policy", "allkeys-lru"]
     ports:
       - "127.0.0.1:56379:6379"
     healthcheck:

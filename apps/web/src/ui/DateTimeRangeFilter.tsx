@@ -11,6 +11,7 @@ import { PickerDay, type PickerDayProps } from '@mui/x-date-pickers/PickerDay';
 import dayjs, { type Dayjs } from 'dayjs';
 import { createContext, useContext, useId, useState } from 'react';
 import { Button } from './Button';
+import { CONTROL_LINE } from './theme';
 
 /** The chosen range as ISO instants. Either side may be missing. */
 export interface DateTimeRange {
@@ -145,7 +146,7 @@ export function DateTimeRangeFilter({ label, value, onChange }: { label: string;
             py: 0.75,
             borderRadius: 1,
             border: 1,
-            borderColor: 'divider',
+            borderColor: CONTROL_LINE,
             bgcolor: '#0f131a',
             textAlign: 'left',
             '&:hover': { borderColor: 'text.secondary' },

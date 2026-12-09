@@ -84,12 +84,12 @@ describe('checkout, webhooks and the payment state machine', () => {
   }
 
   /** A player holds `quantity` units of a fresh offer and has started checkout. */
-  async function startCheckout(options: { quantity?: number; stockType?: 'pooled' | 'numbered'; stock?: number; endsAt?: Date } = {}): Promise<Checkout> {
+  async function startCheckout(options: { quantity?: number; stockType?: 'pooled' | 'numbered'; stock?: number; endsAt?: Date; limit?: number } = {}): Promise<Checkout> {
     const quantity = options.quantity ?? 2;
     // Taken before the first await: parallel callers must not share a username.
     buyerSeq += 1;
     const username = `buyer${buyerSeq}`;
-    const offerId = await world.createOffer({ stockType: options.stockType ?? 'pooled', stock: options.stock ?? 20, limit: 5, priceCents: 1500, endsAt: options.endsAt });
+    const offerId = await world.createOffer({ stockType: options.stockType ?? 'pooled', stock: options.stock ?? 20, limit: options.limit ?? 5, priceCents: 1500, endsAt: options.endsAt });
     const [player] = await world.createPlayers(1, username);
     const held = await world.reserve(player?.token, offerId, { quantity });
     const reservationId = String(held.json.data?.id);
@@ -259,6 +259,22 @@ describe('checkout, webhooks and the payment state machine', () => {
     expect((await webhook(reused)).status).toBe(200);
     const stolen = await webhook({ ...reused, paymentId: lost.paymentId });
     expect([stolen.status, stolen.json.error?.code]).toEqual([409, 'EVENT_ID_REUSED']);
+
+    // The same id and payment with another type is a different event, not a redelivery: it must not be swallowed.
+    const before = await eventRow(String(reused.eventId));
+    const relabelled = await webhook({ ...reused, type: 'payment.failed' });
+    expect([relabelled.status, relabelled.json.error?.code]).toEqual([409, 'EVENT_ID_REUSED']);
+    expect(await eventRow(String(reused.eventId))).toEqual(before);
+  });
+
+  it('counts a confirmed purchase against the limit, so a player who paid for it all cannot hold more', async () => {
+    const c = await startCheckout({ quantity: 2, limit: 2 });
+    expect((await webhook(event(c, 'payment.succeeded'))).status).toBe(200);
+    await expectConfirmed(c);
+
+    const more = await world.reserve(c.player.token, c.offerId, { quantity: 1 });
+    expect([more.status, more.json.error?.code]).toEqual([409, 'LIMIT_EXCEEDED']);
+    expect(await world.counters(c.offerId)).toEqual({ reserved: 0, sold: 2 });
   });
 
   it('decides at exactly expires_at: a success one millisecond before is an order, at the instant it is refund_required with the units released once', async () => {
@@ -314,13 +330,33 @@ describe('checkout, webhooks and the payment state machine', () => {
     await expectConfirmed(c);
   });
 
+  it('settles a hold at its expiry instant either way, in a fixed order: sweeper first gives a refund flag, webhook first gives an order', async () => {
+    // The success is stamped one millisecond before expiry in both cases; only who reaches the hold first differs.
+    const sweeperFirst = await startCheckout({ stockType: 'numbered', stock: 5, quantity: 2 });
+    world.clock.set(world.at(TTL_MS - 1));
+    expect(await sweeper.sweep(world.at(TTL_MS), sweeperFirst.offerId)).toBe(1);
+    expect((await webhook(event(sweeperFirst, 'payment.succeeded'))).status).toBe(200);
+    await expectRefundRequired(sweeperFirst);
+    expect(await reservationStatus(sweeperFirst.reservationId)).toBe('expired');
+
+    const webhookFirst = await startCheckout({ stockType: 'numbered', stock: 5, quantity: 2 });
+    world.clock.set(world.at(TTL_MS - 1));
+    expect((await webhook(event(webhookFirst, 'payment.succeeded'))).status).toBe(200);
+    expect(await sweeper.sweep(world.at(TTL_MS), webhookFirst.offerId), 'a confirmed hold is not released').toBe(0);
+    await expectConfirmed(webhookFirst);
+    const units = await world.pool.query<{ status: string; n: number }>('SELECT status, count(*)::int AS n FROM units WHERE offer_id = $1::uuid GROUP BY status ORDER BY status', [webhookFirst.offerId]);
+    expect(units.rows).toEqual([{ status: 'free', n: 3 }, { status: 'sold', n: 2 }]);
+  });
+
   it('never makes both an order and a refund when the sweeper and a succeeded webhook race for the same hold', async () => {
     const outcomes = { order: 0, refund: 0 };
     const races = await Promise.all(Array.from({ length: 50 }, () => startCheckout({ stockType: 'numbered', stock: 5, quantity: 2 })));
     // The webhook reads a time just before expiry while the sweeper acts at expiry: whoever locks the hold first decides.
     // The webhook needs an HTTP hop before it reaches the database, so the sweeper is started 0 to 9 ms after it
     // (a deliberate head start spread, not a wait for a condition); on the reference machine each side wins a share
-    // of the 50 races (measured 41 orders to 9 refunds at 1.5 ms steps).
+    // of the 50 races (measured 41 orders to 9 refunds at 1.5 ms steps). How the 50 split depends on the machine, so
+    // this test does not assert a split: the test above fixes each order of arrival, and this one shows that under
+    // real interleaving every race ends in exactly one consistent outcome (an order or a refund flag, never both).
     world.clock.set(world.at(TTL_MS - 1));
     for (const [index, c] of races.entries()) {
       const sweepLater = async (): Promise<number> => {
@@ -344,6 +380,52 @@ describe('checkout, webhooks and the payment state machine', () => {
       }
     }
     expect(outcomes.order + outcomes.refund).toBe(50);
+  });
+
+  it('keeps every counter equal to its rows when reserves, checkouts, webhooks and expiry all hit one offer together', async () => {
+    const offerId = await world.createOffer({ stockType: 'numbered', stock: 40, limit: 3, priceCents: 1500 });
+    const holders = await world.createPlayers(20, 'hot-holder');
+    const newcomers = await world.createPlayers(20, 'hot-newcomer');
+    const startPayment = async (player: Player): Promise<{ held: number; paid: number; paymentId: string }> => {
+      const held = await world.reserve(player.token, offerId, { quantity: 1 });
+      const paid = await world.call('POST', `/reservations/${String(held.json.data?.id)}/checkout`, player.token, {});
+      return { held: held.status, paid: paid.status, paymentId: String(paid.json.data?.paymentId) };
+    };
+    const started = await Promise.all(holders.map(startPayment));
+    expect(started.map((s) => [s.held, s.paid])).toEqual(Array.from({ length: 20 }, () => [201, 201]));
+
+    // One instant for everything: the holds are still live for the webhooks and the sweepers act at their expiry,
+    // while 20 more players reserve and start paying on the same offer.
+    world.clock.set(world.at(TTL_MS - 1));
+    const [webhooks, , fresh] = await Promise.all([
+      Promise.all(started.map(async ({ paymentId }) => (await webhook(event({ paymentId, amountCents: 1500 }, 'payment.succeeded'))).status)),
+      Promise.all(Array.from({ length: 6 }, () => sweeper.sweep(world.at(TTL_MS), offerId))),
+      Promise.all(newcomers.map(startPayment)),
+    ]);
+    expect(webhooks, 'no webhook may fail, whichever of the sweeper and the webhook reached its hold first').toEqual(Array.from({ length: 20 }, () => 200));
+    expect(fresh.map((s) => [s.held, s.paid])).toEqual(Array.from({ length: 20 }, () => [201, 201]));
+
+    const counters = (await world.pool.query<Record<string, number>>(
+      `SELECT o.reserved, o.sold,
+              COALESCE((SELECT sum(quantity) FROM reservations r WHERE r.offer_id = o.id AND r.status = 'active'), 0)::int AS active_quantity,
+              COALESCE((SELECT sum(quantity) FROM reservations r WHERE r.offer_id = o.id AND r.status = 'confirmed'), 0)::int AS confirmed_quantity,
+              (SELECT count(*) FROM units u WHERE u.offer_id = o.id AND u.status = 'reserved')::int AS reserved_units,
+              (SELECT count(*) FROM units u WHERE u.offer_id = o.id AND u.status = 'sold')::int AS sold_units
+       FROM offers o WHERE o.id = $1::uuid`,
+      [offerId],
+    )).rows[0] as Record<string, number>;
+    expect([counters.reserved, counters.reserved_units]).toEqual([counters.active_quantity, counters.active_quantity]);
+    expect([counters.sold, counters.sold_units]).toEqual([counters.confirmed_quantity, counters.confirmed_quantity]);
+    expect(counters.active_quantity, 'only the 20 newcomers still hold units; every holder ended confirmed or expired').toBe(20);
+
+    // Each holder's payment ended as exactly one of the two outcomes, and an order exists exactly when it succeeded.
+    const outcomes = await world.pool.query<{ status: string; orders: number }>(
+      `SELECT p.status, (SELECT count(*) FROM orders o WHERE o.payment_id = p.id)::int AS orders
+       FROM payments p JOIN reservations r ON r.id = p.reservation_id WHERE r.offer_id = $1::uuid AND r.buyer_id = ANY($2::uuid[])`,
+      [offerId, holders.map((holder) => holder.id)],
+    );
+    expect(outcomes.rows).toHaveLength(20);
+    for (const row of outcomes.rows) expect([row.status, row.orders]).toEqual(row.status === 'succeeded' ? ['succeeded', 1] : ['refund_required', 0]);
   });
 
   it('records an amount or currency that differs from the stored payment as a mismatch and changes nothing', async () => {

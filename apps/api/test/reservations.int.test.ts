@@ -127,7 +127,8 @@ describe('reservations and inventory', () => {
       const offerId = await createOffer({ stockType: 'pooled', stock: 10, limit: 1 });
       const replies = await Promise.all(players.map((player) => reserve(player.token, offerId, { quantity: 1 })));
       expect(replies.filter((reply) => reply.status === 201), `round ${round}`).toHaveLength(10);
-      expect(codes(replies, 409).every((code) => code === 'INSUFFICIENT_STOCK')).toBe(true);
+      // The exact list, not `every`: `every` on an empty list is true, so a round of 500s would have passed.
+      expect(codes(replies, 409), `round ${round}`).toEqual(Array<string>(90).fill('INSUFFICIENT_STOCK'));
       expect(replies.filter((reply) => reply.status !== 201 && reply.status !== 409)).toHaveLength(0);
       expect(await counters(offerId)).toEqual({ reserved: 10, sold: 0 });
       const held = await pool.query<{ n: number }>(`SELECT COALESCE(sum(quantity), 0)::int AS n FROM reservations WHERE offer_id = $1::uuid AND status = 'active'`, [offerId]);
@@ -140,7 +141,7 @@ describe('reservations and inventory', () => {
     const numbered = await createOffer({ stockType: 'numbered', stock: 30, limit: 5 });
     const race = await Promise.all(contenders.map((player) => reserve(player.token, numbered, { serials: [7] })));
     expect(race.filter((reply) => reply.status === 201)).toHaveLength(1);
-    expect(codes(race, 409).every((code) => code === 'SERIAL_TAKEN')).toBe(true);
+    expect(codes(race, 409)).toEqual(Array<string>(19).fill('SERIAL_TAKEN'));
     const units = await pool.query<{ serial: number; status: string }>(`SELECT serial, status FROM units WHERE offer_id = $1::uuid AND status <> 'free'`, [numbered]);
     expect(units.rows).toEqual([{ serial: 7, status: 'reserved' }]);
     expect(await counters(numbered)).toEqual({ reserved: 1, sold: 0 });
@@ -149,7 +150,7 @@ describe('reservations and inventory', () => {
     const limited = await createOffer({ stockType: 'pooled', stock: 100, limit: 2 });
     const burst = await Promise.all(Array.from({ length: 20 }, () => reserve(solo?.token, limited, { quantity: 1 })));
     expect(burst.filter((reply) => reply.status === 201)).toHaveLength(2);
-    expect(codes(burst, 409).every((code) => code === 'LIMIT_EXCEEDED')).toBe(true);
+    expect(codes(burst, 409)).toEqual(Array<string>(18).fill('LIMIT_EXCEEDED'));
     expect(await counters(limited)).toEqual({ reserved: 2, sold: 0 });
 
     const [giver, taker] = await createPlayers(2, 'gift');
@@ -240,6 +241,51 @@ describe('reservations and inventory', () => {
     ]);
   });
 
+  it('still counts a due hold that a confirmation in flight has locked, so the limit holds at the expiry instant', async () => {
+    const [player] = await createPlayers(1, 'instant');
+    const offerId = await createOffer({ stockType: 'pooled', stock: 10, limit: 2 });
+    const held = await reserve(player?.token, offerId, { quantity: 2 });
+    expect(held.status).toBe(201);
+
+    // A success webhook that was received just before expiry is still working: it holds this row's lock, so the
+    // sweeper (SKIP LOCKED) cannot release the hold and a new reserve sees the hold as due but not released.
+    const confirmation = await pool.connect();
+    try {
+      await confirmation.query('BEGIN');
+      await confirmation.query('SELECT 1 FROM reservations WHERE id = $1::uuid FOR UPDATE', [held.json.data?.id]);
+      fakeClock.set(at(TTL_MS));
+      const extra = await reserve(player?.token, offerId, { quantity: 1 });
+      expect([extra.status, extra.json.error?.code], 'the 2 units about to be confirmed still count against the limit of 2').toEqual([409, 'LIMIT_EXCEEDED']);
+    } finally {
+      await confirmation.query('ROLLBACK');
+      confirmation.release();
+    }
+    // Nothing holds the row any more, so the due hold is released and the player has room again.
+    expect((await reserve(player?.token, offerId, { quantity: 1 })).status).toBe(201);
+    expect(await counters(offerId)).toEqual({ reserved: 1, sold: 0 });
+  });
+
+  it('keeps releasing the other due holds when one hold cannot be released', async () => {
+    const [stuck, fine] = await createPlayers(2, 'poison');
+    const poisoned = await createOffer({ stockType: 'pooled', stock: 10, limit: 5 });
+    const healthy = await createOffer({ stockType: 'pooled', stock: 10, limit: 5 });
+    const first = await reserve(stuck?.token, poisoned, { quantity: 2 });
+    fakeClock.set(at(1000));
+    const second = await reserve(fine?.token, healthy, { quantity: 2 });
+    expect([first.status, second.status]).toEqual([201, 201]);
+    // Drift the counter by hand so releasing the first hold would take `reserved` below zero, which the CHECK refuses.
+    await pool.query('UPDATE offers SET reserved = 0 WHERE id = $1::uuid', [poisoned]);
+
+    await sweeper.sweep(at(TTL_MS + 5000));
+
+    // The earlier hold sorts first and fails; the sweep skips it instead of stopping for every offer.
+    const status = async (id: unknown): Promise<string | undefined> => (await pool.query<{ status: string }>('SELECT status FROM reservations WHERE id = $1::uuid', [id])).rows[0]?.status;
+    expect(await status(second.json.data?.id)).toBe('expired');
+    expect(await counters(healthy)).toEqual({ reserved: 0, sold: 0 });
+    expect(await status(first.json.data?.id)).toBe('active');
+    await pool.query("UPDATE reservations SET status = 'expired' WHERE offer_id = $1::uuid", [poisoned]);
+  });
+
   it('lets the next buyer take the last unit from a due hold without waiting for the sweeper', async () => {
     const [first, second] = await createPlayers(2, 'lazy');
     const offerId = await createOffer({ stockType: 'pooled', stock: 1, limit: 1 });
@@ -323,6 +369,9 @@ describe('reservations and inventory', () => {
       ['duplicate serials', numbered, { serials: [2, 2] }],
       ['quantity that disagrees with serials', numbered, { quantity: 3, serials: [1, 2] }],
       ['unknown property', pooled, { quantity: 1, price: 1 }],
+      // Beyond the database's 32-bit integer: a client mistake, not a server error.
+      ['serial beyond 32 bits', numbered, { serials: [3_000_000_000] }],
+      ['serial in exponent form', numbered, { serials: [1e21] }],
     ];
     for (const [label, offerId, body] of invalid) {
       const reply = await reserve(player?.token, offerId, body);

@@ -167,6 +167,12 @@ describe('auth, roles and verify hooks', () => {
       const me = await call<UserBody>(live.url, 'GET', '/auth/me', { token: player.token });
       expect(me.json.data).toMatchObject({ username: player.username, role: 'player' });
     }
+    // A bulk player has no usable password: whatever is sent is refused, including the password of the dummy hash that
+    // stands in for an unknown or unusable account, so that path costs the same as any other.
+    for (const password of ['dropvault-no-such-user', '!']) {
+      const login = await call(live.url, 'POST', '/auth/login', { body: { username: created.json.data[0]?.username, password } });
+      expect([password, login.status]).toEqual([password, 401]);
+    }
     expect((await call(live.url, 'POST', '/admin/test/players', { token: adminToken, body: { count: 601, prefix: 'load' } })).status).toBe(400);
     expect((await call(live.url, 'POST', '/admin/test/players', { token: adminToken, body: { count: 1, prefix: 'load' } })).status).toBe(409);
 

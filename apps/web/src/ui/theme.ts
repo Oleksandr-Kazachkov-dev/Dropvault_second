@@ -13,6 +13,11 @@ const ACCENT = '#f2b94b';
 const SURFACE = '#12161e';
 const SURFACE_RAISED = '#181d27';
 const LINE = '#262d3a';
+/**
+ * The boundary of a text field or filter trigger. WCAG 1.4.11 asks 3:1 against what surrounds it; the quiet
+ * `LINE` above is only 1.2 to 1.4:1 on these surfaces. Computed: 3.5:1 on the raised dialog surface, 4.0:1 on the page.
+ */
+export const CONTROL_LINE = '#667285';
 
 /** The DropVault look: dark vault surfaces and one gold accent. No default MUI blue anywhere. */
 export const theme = createTheme({
@@ -56,7 +61,7 @@ export const theme = createTheme({
     },
     MuiOutlinedInput: {
       styleOverrides: {
-        root: { backgroundColor: '#0f131a', minHeight: TOUCH, '& fieldset': { borderColor: LINE } },
+        root: { backgroundColor: '#0f131a', minHeight: TOUCH, '& fieldset': { borderColor: CONTROL_LINE } },
       },
     },
     MuiPaginationItem: {

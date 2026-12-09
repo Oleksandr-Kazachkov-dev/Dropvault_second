@@ -31,8 +31,11 @@ export class AuthService {
     const found = await this.pool.query<UserRow>('SELECT id, username, role, password_hash FROM users WHERE username = $1::text', [username.trim().toLowerCase()]);
     const row = found.rows[0];
     this.dummyHash ??= hashPassword('dropvault-no-such-user');
-    const passwordOk = await verifyPassword(password, row?.password_hash ?? (await this.dummyHash));
-    if (!row || !passwordOk) throw new ApiError(401, 'INVALID_CREDENTIALS', 'Invalid username or password');
+    // An unknown user and an account with no usable password (verify-mode players carry a marker, not a hash) both
+    // verify against the dummy hash, so every attempt costs one scrypt and the answer time does not say which names exist.
+    const usable = row !== undefined && row.password_hash.startsWith('scrypt$');
+    const passwordOk = await verifyPassword(password, usable ? row.password_hash : await this.dummyHash);
+    if (!row || !usable || !passwordOk) throw new ApiError(401, 'INVALID_CREDENTIALS', 'Invalid username or password');
 
     const token = newToken();
     const now = this.clock.systemNow();

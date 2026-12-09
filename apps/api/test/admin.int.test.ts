@@ -98,6 +98,21 @@ describe('back office', () => {
     }
   });
 
+  it('answers 401 to an anonymous caller on every route that is not on the public list', async () => {
+    // The only routes anyone may call without a session. A new route is closed unless it is added here on purpose.
+    const PUBLIC = ['GET health', 'GET games', 'GET offers', 'GET offers/:id', 'GET offers/:id/units', 'POST auth/login', 'POST auth/logout'];
+    const routes = listRoutes(world.app).map((route) => ({ ...route, label: `${route.method} ${route.path}` }));
+    expect(routes.map((route) => route.label), 'a public-list entry that no longer exists must be removed').toEqual(expect.arrayContaining(PUBLIC));
+
+    const closed = routes.filter((route) => !PUBLIC.includes(route.label));
+    expect(closed.length).toBeGreaterThan(15);
+    for (const route of closed) {
+      const path = `/${route.path.replace(/:\w+/g, ZERO_UUID)}`;
+      const reply = await world.call(route.method, path, undefined, route.method === 'GET' ? undefined : {});
+      expect([route.label, reply.status]).toEqual([route.label, 401]);
+    }
+  });
+
   it('creates a numbered drop with all its serials and shows it in the catalog at once', async () => {
     const query = '/offers?q=Admin%20Numbered&pageSize=50';
     // Warm the catalog cache with the empty answer, so only an invalidated cache can show the new drop.
@@ -153,6 +168,9 @@ describe('back office', () => {
       ['ends at opening', { opensAt: opens, endsAt: opens }, 'endsAt'],
       ['ends before opening', { opensAt: opens, endsAt: world.at(-2 * HOUR).toISOString() }, 'endsAt'],
       ['no time zone', { opensAt: '2026-12-10T10:00:00' }, 'opensAt'],
+      ['ordinal date', { opensAt: '2026-365T00:00:00Z' }, 'opensAt'],
+      ['week date', { endsAt: '2026-W01-1T00:00:00Z' }, 'endsAt'],
+      ['year 0000', { opensAt: '0000-01-01T00:00:00Z' }, 'opensAt'],
       ['limit 0', { perPlayerLimit: 0 }, 'perPlayerLimit'],
       ['limit 101', { perPlayerLimit: 101 }, 'perPlayerLimit'],
       ['quantity 0', { quantity: 0 }, 'quantity'],

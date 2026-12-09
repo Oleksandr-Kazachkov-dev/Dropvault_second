@@ -69,7 +69,7 @@ export class ReservationsService {
 
     return withTransaction(this.pool, async (client) => {
       // Lock order (decision 2): recipient/offer advisory lock, then the reservation row, then offers, then units.
-      await this.enforceLimit(client, recipient.id, offerId, want.kind === 'serials' ? want.serials.length : want.quantity, now);
+      await this.enforceLimit(client, recipient.id, offerId, want.kind === 'serials' ? want.serials.length : want.quantity);
       const quantity = want.kind === 'serials' ? want.serials.length : want.quantity;
       const created = await client.query<{ id: string }>(
         `INSERT INTO reservations (offer_id, buyer_id, recipient_id, quantity, status, expires_at, created_at, updated_at)
@@ -141,15 +141,18 @@ export class ReservationsService {
   /**
    * Per-recipient limit, atomic: parallel requests for the same recipient and offer queue on one advisory lock,
    * and the count is taken under it. The limit is read from the offer, never fixed in code.
+   * Every `active` hold counts, due or not. The sweep that runs before this has already released each due hold it
+   * could lock, so a due hold still `active` here is one that a confirmation in flight has locked, and that
+   * confirmation may still turn it into an order. Not counting it let one player pass the limit at the expiry instant.
    */
-  private async enforceLimit(client: PoolClient, recipientId: string, offerId: string, quantity: number, now: Date): Promise<void> {
+  private async enforceLimit(client: PoolClient, recipientId: string, offerId: string, quantity: number): Promise<void> {
     await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))', [`${recipientId}:${offerId}`]);
     const result = await client.query<{ per_player_limit: number | null; held: number }>(
       `SELECT (SELECT per_player_limit FROM offers WHERE id = $2::uuid) AS per_player_limit,
               COALESCE(SUM(quantity), 0)::int AS held
        FROM reservations
-       WHERE recipient_id = $1::uuid AND offer_id = $2::uuid AND (status = 'confirmed' OR (status = 'active' AND expires_at > $3::timestamptz))`,
-      [recipientId, offerId, now.toISOString()],
+       WHERE recipient_id = $1::uuid AND offer_id = $2::uuid AND status IN ('confirmed', 'active')`,
+      [recipientId, offerId],
     );
     const row = result.rows[0];
     if (row?.per_player_limit == null) throw new ApiError(404, 'OFFER_NOT_FOUND', 'Offer not found');

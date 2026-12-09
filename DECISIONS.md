@@ -72,8 +72,15 @@ per-recipient limit, when requests arrive in parallel and several api instances 
   all or nothing. "Any available" picks the lowest free serials with `FOR UPDATE SKIP LOCKED`.
 - **Per-player limit:** `pg_advisory_xact_lock(hashtextextended(recipient || ':' || offer, 0))`, then the
   recipient's held quantity is counted under that lock and compared with the offer's `per_player_limit`.
-  Requests for the same recipient and offer queue up; others never wait on each other. The count is
-  `confirmed` plus `active and not yet due`, and a gift counts for the recipient, not the buyer.
+  Requests for the same recipient and offer queue up; others never wait on each other. The count is every
+  `confirmed` and every `active` hold of the recipient, due or not, and a gift counts for the recipient, not the
+  buyer. A due hold that is still `active` has to count: the release that runs before each reserve skips a hold
+  another transaction has locked, and that transaction can be a success webhook that is about to confirm it. The
+  first version counted only holds that were not yet due, which let one player pass the limit by one hold at the
+  expiry instant (found by the adversarial review and reproduced by a test that holds the row lock). The accepted
+  cost is that while a sweeper is in the middle of releasing one of the recipient's due holds, a reserve for them
+  is refused with `LIMIT_EXCEEDED`; retrying a moment later succeeds. The webhook does not take this advisory lock,
+  which keeps waiting off the hot path and leaves the lock order below unchanged.
 - **Stock writes live in one module** (`apps/api/src/inventory`). Reservation code decides, inventory code writes.
   At runtime nothing else changes the counters or a unit's status; only the one-time seed script inserts its
   starting rows directly.
@@ -106,7 +113,11 @@ of releasing a due hold, because that hold's row is skipped rather than waited f
 
 - **States:** `active`, then either `confirmed` (a verified webhook, decision 4) or `expired`. Both are final.
 - **Time to live:** `RESERVATION_TTL_SECONDS`, default 420 (7 minutes). `expires_at = now + ttl` is written
-  once when the hold is made. Nothing extends or renews it, including a payment in progress.
+  once when the hold is made. Nothing extends or renews it, including a payment in progress. The one way to make
+  a hold live longer is test mode: with `VERIFY_MODE` on, an admin can move the api's whole clock, and a hold made
+  while it is moved forward lasts longer in real time once it is put back. The proof test that moves it puts it
+  back when it finishes. The mode is off by default in the code and is switched on in the compose file for the whole
+  dev stack so the verify skill can run the proofs against it; a production deployment leaves it off.
 - **Boundaries:** a hold is active at `expires_at - 1 ms` and due at exactly `expires_at`. A drop is not open
   at `opens_at - 1 ms`, is open at `opens_at`, and is closed at exactly `ends_at`.
 - **After the end:** a hold made before `ends_at` keeps its full time to live even if that runs past `ends_at`;
@@ -123,12 +134,17 @@ of releasing a due hold, because that hold's row is skipped rather than waited f
 | Redis key expiry or keyspace events | Timely | Events can be lost; correctness would depend on Redis (it must not) |
 | A sweeper only | Simple | Stock stays blocked until the next tick, and nothing runs if no instance has the timer on |
 | Lazy release only | No timer | A drop nobody touches keeps stock blocked and the counters stale |
-| Lazy release plus a sweeper, both safe to repeat | Prompt where it matters, and a backstop | Two entry points to keep identical (they share one function) |
+| Lazy release plus a sweeper, both safe to repeat | Prompt where it matters, and a backstop | The sweeper function is shared by the lazy path and the timer, but the webhook (decision 5) has its own copy of the same two statements for a hold it has already locked, so the two have to be kept alike |
 
-**Choice: lazy release plus a sweeper, one function, safe to run repeatedly and in parallel.**
+**Choice: lazy release plus a sweeper, one shared function, safe to run repeatedly and in parallel.**
 
 - **Entry points:** before every reserve, the due holds of that offer are released; reading a due reservation
   releases it; and each api instance runs a sweep every `SWEEP_INTERVAL_MS` (default 5000; 0 turns the timer off).
+  A success webhook that finds its hold due releases it itself, under the lock it already holds (decision 5).
+- **One bad hold does not stop the rest:** if releasing one hold fails (its offer's counters have drifted, so the
+  check constraint refuses the write), that hold's transaction rolls back and it stays `active`; the sweep logs it,
+  skips it for the rest of that pass and carries on with every other hold on every offer. Before this, the same
+  hold would have been picked first on every pass and nothing else would ever have been released.
 - **Exactly once:** each hold is released in its own small transaction. It is picked with
   `FOR UPDATE SKIP LOCKED`, flipped with `UPDATE ... SET status = 'expired' WHERE id = $1 AND status = 'active'`,
   and only then are counters and serials given back. Two workers, or a worker and a request, can never take the
@@ -174,8 +190,9 @@ after "failed". Which of them confirms a purchase, and how do we make duplicates
   An unknown payment is `404`.
 - **Each event id is handled once.** The transaction starts with `INSERT INTO webhook_events ... ON CONFLICT
   (event_id) DO NOTHING`. If the row exists, this is a redelivery: `delivery_count` goes up and the answer is
-  `200` with nothing else changed. Concurrent copies queue on that row. The same event id for a different payment
-  is refused (`409 EVENT_ID_REUSED`) and not counted.
+  `200` with nothing else changed. Concurrent copies queue on that row. The same event id for a different payment,
+  or for the same payment with a different type, is not a redelivery: it is refused (`409 EVENT_ID_REUSED`) and not
+  counted, so a `succeeded` can never be swallowed because it reused the id of an earlier `failed`.
 - **Amount and currency must match the payment we stored.** If they do not, the event is recorded with outcome
   `mismatch`, nothing else changes, and the answer is still `200` so the provider stops retrying. The row is the
   evidence for an operator.
@@ -193,7 +210,12 @@ after "failed". Which of them confirms a purchase, and how do we make duplicates
 | `refund_required` | ignored | ignored |
 
   `succeeded` and `refund_required` are final, so a `failed` that arrives after a success, or a second success,
-  changes nothing. The payment row is updated only `WHERE status = <the status just read>`, and `orders` has
+  changes nothing. The payment row is updated only `WHERE status = <the status just read> AND status IN
+  ('pending', 'failed')`, so a state machine that ever allowed leaving a final state would roll the transaction back
+  (a 500 the provider retries) instead of undoing a settled payment; a mutation check showed the difference, two
+  orders left with a `failed` payment without the clause and none with it. A trigger that refuses the change in the
+  database itself is not built: it would be a new migration, and "an order implies a succeeded payment" is therefore
+  enforced by the code and this clause, not by a constraint. `orders` has
   `UNIQUE (payment_id)` and `UNIQUE (reservation_id)`, so even a bug above cannot make a second order.
 - **Checkout** (`POST /reservations/:id/checkout`, player only) locks the hold's row, requires it to be the
   buyer's own, active and not yet due (anyone else gets 404), inserts one `pending` payment per reservation (`ON CONFLICT (reservation_id) DO NOTHING`, so asking again returns
@@ -238,15 +260,22 @@ given to someone else?
 
 **Choice: `refund_required`. The units are never re-taken, and no refund is claimed.**
 
-- **What "late" means.** A success is late when the hold is not active at the moment the event is applied: it
-  has expired and been released already, or it is due but nobody released it yet, or it is due exactly now (the
-  boundary of decision 3: active at `expires_at - 1 ms`, due at `expires_at`).
+- **What "late" means.** A success is late when the hold is not active at the moment the api received the event
+  (the time is read when the handler starts, before it waits for a database connection or for locks): it has
+  expired and been released already, or it is due but nobody released it yet, or it is due exactly now (the
+  boundary of decision 3: active at `expires_at - 1 ms`, due at `expires_at`). A success received just before
+  expiry that is still waiting for locks when the hold falls due is therefore honoured and becomes an order; the
+  limit count (decision 2) keeps counting that hold until then, so honouring it cannot let the player pass the limit.
 - **What happens.** The payment goes to `refund_required`, the event is recorded with outcome `refund_required`,
   no order or receipt is created, and no counter or unit moves. If the hold was due but not yet released, the
   webhook releases it itself under the reservation lock, once, in the same transaction; the sweeper then finds it
   already `expired` and does nothing. A success after an earlier `failed` is late in the same way.
 - **Races.** The sweeper and a webhook for the same hold take turns on the reservation row. Exactly one wins: an
-  order and a sale, or a release and `refund_required`. Never both (proof test in `payments.int.test.ts`, 50 races).
+  order and a sale, or a release and `refund_required`. Never both. Three tests in `payments.int.test.ts` show it:
+  one fixes each order of arrival (sweeper first gives `refund_required`, webhook first gives an order), one runs
+  50 real races and checks that each ends in exactly one consistent outcome, and one mixes reserves, checkouts,
+  webhooks and sweepers on a single offer and checks every counter against its rows. The 50-race test does not
+  assert how the 50 split between the two outcomes, because that depends on the machine.
 - **A hold made before the drop ended** and paid after `ends_at` is still honoured, because it keeps its full time
   to live (decision 3). Only holds past `expires_at` are late.
 - **What the buyer can see.** `GET /payments/:id` returns `refund_required` and no `orderId` or `receiptId`.
@@ -286,7 +315,10 @@ a drop is live?
 - **Invalidation:** `catalog:version` is incremented when something that changes a static field is written
   (the demo-drops script does it; the back office does it right after it commits a new drop, and has no edit). Old keys are never
   deleted; they stop being read and expire after 60 s. A static field edited directly in the database without a
-  version bump is stale for at most 60 s.
+  version bump is stale for at most 60 s. Because the key is made from the request's filters, a client can make
+  endless distinct keys; Redis is started with `--maxmemory 128mb --maxmemory-policy allkeys-lru`, so the cache
+  stays bounded and drops its least recently used entries (it holds nothing that is not rebuilt from PostgreSQL),
+  and the numeric filters have an upper bound.
 - **Redis down, slow or empty:** every cache call has a 200 ms limit and no offline queue, so a failure is
   immediate. The request falls back to PostgreSQL, logs one warning per 30 s, and still returns correct data.
   Overselling is prevented by the database constraints (decision 1), so a cache problem can only cost speed.
@@ -405,35 +437,64 @@ Built:
   to its owner only; another player gets 404.
 - **Gift claim token:** 32 random bytes, only the sha256 stored, valid 72 hours by default, usable once, and by
   the recipient only. Used and expired tokens answer 410; an unknown token, and someone else's, answer 404.
-  The token is never written to a log.
+  The api never logs it. The web server would have, because the mailed link is a page address that the browser
+  requests from it: so nginx serves `/claim/` from its own location with no access log line, and every response
+  carries `Referrer-Policy: no-referrer`, so the page's own requests do not repeat the address in a referer header
+  either. Checked by requesting a made-up token and reading the container log.
 - **Sessions and passwords:** an opaque 32 byte token whose sha256 is stored, an `HttpOnly`, `SameSite=Lax`
   cookie, 12 hour lifetime; passwords hashed with scrypt and a random salt and compared in constant time; the
   login password length is capped. State-changing requests must be `application/json` (a CSRF defence next to
-  `SameSite`).
+  `SameSite`). An unknown name and an account that has no usable password (the bulk players of verify mode carry a
+  marker, not a hash) both check the password against a dummy hash, so every login attempt costs one scrypt and
+  the time taken does not say which names exist; such an account is refused whatever is sent, and a test covers it.
+  The browser forgets everything cached for the previous user when someone signs in, signs out or gets a 401.
 - **Input:** request bodies are validated against explicit types, unknown fields are rejected, and request
   values reach SQL only as bound, explicitly cast parameters (a search for interpolation in query text finds only
-  fixed fragments).
+  fixed fragments). Because of the cast, a number the column cannot hold becomes a database error, so serials,
+  price filters and the serial window are checked against the range of a 32-bit column before they get that far.
+  A date must be the extended form `YYYY-MM-DDTHH:mm[:ss[.fff]]` with a zone and a year from 1000: a strict
+  ISO 8601 check alone also accepts ordinal and week dates and year 0000, which the date parser or the column then
+  refuses. Both kinds of input used to come back as a 500 (found by the second adversarial review) and now give 400.
 - **No secrets in the repository:** the database password and the webhook secret are generated at the first start
   into a Docker volume. The only credentials in the repository are the seeded demo logins listed in the README.
 
 Not built; what I would add before production:
 
 - **Rate limiting** per address and per account (the api has none), with a stricter limit and a slowdown on
-  failed logins, and multi-factor sign-in for admin accounts.
+  failed logins, and multi-factor sign-in for admin accounts. It matters most on login: every attempt costs about
+  30 ms of one of Node's four worker threads, so a few hundred attempts a second would keep the pool busy and slow
+  every other login (and hostname lookups). It needs a cap on concurrent hashes as well, and `trust proxy` for the
+  nginx hop, because the api sees only nginx's address today.
 - **Bot protection at the opening:** a waiting room and edge rules (see the scale write-up), plus a challenge on
   the reserve call, because 300,000 simultaneous players include scripts.
 - **TLS everywhere with `Secure` cookies** (`COOKIE_SECURE` exists and is off for local http), HSTS, and a
-  content-security policy and the other security headers reviewed on the web server and the api.
+  content-security policy. Built already: nginx sends `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`
+  and `Referrer-Policy: no-referrer` and hides its version; the api no longer sends `X-Powered-By`. The policy is
+  not built because the component library writes inline styles, so it needs nonces first.
+- **Housekeeping and hardening of what the stack ships:** expired rows in `sessions` are never deleted (correctness
+  holds, since every lookup checks `expires_at`, but the table grows: delete past-expiry rows in the sweeper);
+  `VERIFY_MODE` and the payment mock are on in the compose file by the owner's choice so the proofs run with two
+  commands, which a deployment must not copy (test hooks, an unauthenticated mock that signs webhooks, a return
+  address that can be any URL); the api image carries the root dev dependencies and should be built from production
+  dependencies only; Redis has no password, which is fine bound to 127.0.0.1 and not on a shared host.
 - **Deeper input validation:** a maximum length and a character policy on every string, a request size limit, and
   a review of the search text handling.
 - **A real provider's signature scheme,** its replay window and an allow-list of its addresses, with the webhook
   secret in a managed secret store and rotated.
 - **An audit trail** of back-office actions, and a refund process for `refund_required` payments (decision 5).
+- **Gift consent and abuse limits.** A gift counts toward the recipient's limit (CLAUDE.md invariant 4, and the
+  brief), so another player can use up someone's limit on a drop by holding or paying for units addressed to them.
+  The recipient field also answers `404 RECIPIENT_NOT_FOUND` or `201`, which shows whether a username exists. Both
+  follow from the brief's design; a way for the recipient to refuse a gift, and rate limiting on that field, would
+  come before production.
+- **A database rule that an order needs a succeeded payment** (a trigger in a new migration); today the state
+  machine and the final-state clause in decision 4 enforce it, and the own KPI below checks it.
 
 ### Own KPI: no stuck holds
 
 **Target:** no `active` reservation more than two sweep intervals past its `expires_at` (10 seconds with the
-default `SWEEP_INTERVAL_MS` of 5000), and `reserved` on every offer equal to the sum of its active holds. On a live
+default `SWEEP_INTERVAL_MS` of 5000), `reserved` on every offer equal to the sum of its active holds, and no order
+whose payment is not `succeeded`. On a live
 drop a dead hold is stock nobody can buy and nobody sees, and the drop is short, so this is the failure that costs
 money quietly. The check is a query, run by hand or by an alarm, not application code (so it may use the database
 clock):
@@ -442,12 +503,16 @@ clock):
 SELECT count(*) FROM reservations WHERE status = 'active' AND expires_at < now() - interval '10 seconds';
 SELECT count(*) FROM offers o WHERE o.reserved <> COALESCE(
   (SELECT sum(r.quantity) FROM reservations r WHERE r.offer_id = o.id AND r.status = 'active'), 0);
+SELECT count(*) FROM orders o JOIN payments p ON p.id = o.payment_id WHERE p.status <> 'succeeded';
 ```
 
-Run against the development database after the proof, browser and test runs (1,115 confirmed and 102 expired
-reservations): 0 and 0, and 0 offers with `sold + reserved > stock`. No hold was active at that moment, so this
-shows nothing was left behind; it is not a load result. Before production this becomes a metric with an alarm
-when it stays above zero for two minutes.
+Run against the development database after three proof runs and the test suite (1,487 confirmed and 133 expired
+reservations): 0, 0 and 0, and 0 offers with `sold + reserved > stock`. Three holds were active at that moment,
+all inside their 7 minutes (proof 4 leaves one hold to show the units were re-sold), so this shows nothing was
+left behind; it is not a load result. The third query is there because the adversarial review found one order whose
+payment was `failed`, left behind in this database by an earlier deliberate check of a guard; the row was repaired
+and the query now returns 0. Before production this becomes a metric with an alarm when it stays above zero for
+two minutes.
 
 ## Scale write-up
 
@@ -489,8 +554,8 @@ Not done: none of this is built or load tested; decisions 2 and 6 name where the
   clock, all-or-nothing holds, webhook-only confirmation, idempotent and ordered webhooks, late payment, one
   transaction, one lock order, safe repeated expiry), and the rules for testing, git and reporting. One of them
   drives the case below: *a test that guards a lock or a condition must be seen to fail without it*.
-- A written plan, `docs/plans/2026-12-09-dropvault-build.md`: 14 tasks, each with files, decisions and a
-  definition of done. The plan file is the source of truth: it is re-read after every context reset and ticked
+- A written plan, `docs/plans/2026-12-09-dropvault-build.md`: 15 tasks (the last one fixes what the adversarial
+  review found, below), each with files, decisions and a definition of done. The plan file is the source of truth: it is re-read after every context reset and ticked
   after every task. The open design questions were put to the owner first (listed in `AI_LOG.md`), and the owner
   approved the plan before any code.
 - One commit per task, never squashed. The repository's own verify skill
@@ -524,7 +589,8 @@ webhook, but a webhook needs an HTTP round trip first, so the sweeper always won
 ran. The test could not have caught a bug in half of the behaviour it claimed to guard. It was caught by the
 removal check, not by reading the test. The fix starts the sweeper 0 to 9 milliseconds after the webhook so that
 both outcomes happen (41 orders and 9 refunds in the measured run), and the test now fails when the reservation
-lock is removed. The same run found a second weak test: the check "no transaction is open while the payment
+lock is removed. That split depends on the machine, as the later adversarial review pointed out, so each order of
+arrival now also has its own deterministic test (decision 5). The same run found a second weak test: the check "no transaction is open while the payment
 provider is called" looked only at the last call, so a version that also called the provider inside a transaction
 passed; it now checks every call. The first version of the test was never committed; the record is the Task 7
 note in the plan. Other recorded corrections are in the Task 12 notes (a hold panel that could lose an expired hold,

@@ -1,6 +1,6 @@
 import { Transform } from 'class-transformer';
 import { IsIn, IsInt, IsISO8601, IsOptional, IsString, IsUUID, Matches, Max, MaxLength, Min, MinLength } from 'class-validator';
-import { CATEGORIES, INSTANT_WITH_ZONE } from '../catalog/dto.js';
+import { CATEGORIES, INSTANT_MESSAGE, INSTANT_WITH_ZONE } from '../catalog/dto.js';
 import { DROP_STATES, type DropState } from '../catalog/drop-state.js';
 import type { PaymentStatus } from '../payments/payment-state.js';
 
@@ -43,11 +43,11 @@ export class CreateDropDto {
   quantity!: number;
 
   @IsISO8601({ strict: true })
-  @Matches(INSTANT_WITH_ZONE, { message: 'opensAt must include a time zone, for example Z' })
+  @Matches(INSTANT_WITH_ZONE, { message: `opensAt ${INSTANT_MESSAGE}` })
   opensAt!: string;
 
   @IsISO8601({ strict: true })
-  @Matches(INSTANT_WITH_ZONE, { message: 'endsAt must include a time zone, for example Z' })
+  @Matches(INSTANT_WITH_ZONE, { message: `endsAt ${INSTANT_MESSAGE}` })
   endsAt!: string;
 
   @IsInt()

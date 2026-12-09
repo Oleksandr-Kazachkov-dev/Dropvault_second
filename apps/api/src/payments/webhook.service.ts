@@ -58,11 +58,11 @@ export class WebhookService {
       );
       if (inserted.rowCount === 0) {
         const counted = await client.query(
-          'UPDATE webhook_events SET delivery_count = delivery_count + 1, last_received_at = $3::timestamptz WHERE event_id = $1::text AND payment_id = $2::uuid',
-          [event.eventId, event.paymentId, now.toISOString()],
+          'UPDATE webhook_events SET delivery_count = delivery_count + 1, last_received_at = $3::timestamptz WHERE event_id = $1::text AND payment_id = $2::uuid AND type = $4::text',
+          [event.eventId, event.paymentId, now.toISOString(), event.type],
         );
-        // The same id for a different payment is not a redelivery. Refuse it rather than count it.
-        if (counted.rowCount === 0) throw new ApiError(409, 'EVENT_ID_REUSED', 'This event id belongs to another payment');
+        // The same id for a different payment or with a different type is not a redelivery. Refuse it rather than count it.
+        if (counted.rowCount === 0) throw new ApiError(409, 'EVENT_ID_REUSED', 'This event id was already used for a different event');
         return null;
       }
       const applied = await this.applyNew(client, event, payment, now);
@@ -97,7 +97,12 @@ export class WebhookService {
     // Locks 4 and 5 (offers, units) come before the payment write (6) and the order inserts (7).
     if (transition.effect === 'confirm') await this.inventory.sell(client, { id: hold.id, offerId: hold.offer_id, quantity: hold.quantity }, now);
     if (transition.next !== current) {
-      const updated = await client.query('UPDATE payments SET status = $2::text, updated_at = $3::timestamptz WHERE id = $1::uuid AND status = $4::text', [payment.id, transition.next, now.toISOString(), current]);
+      // `succeeded` and `refund_required` are final: the statement itself refuses to leave them, so a state machine that
+      // ever allowed it would roll the transaction back instead of undoing a settled payment.
+      const updated = await client.query(
+        "UPDATE payments SET status = $2::text, updated_at = $3::timestamptz WHERE id = $1::uuid AND status = $4::text AND status IN ('pending', 'failed')",
+        [payment.id, transition.next, now.toISOString(), current],
+      );
       if (updated.rowCount !== 1) throw new Error(`Payment ${payment.id} changed while its reservation was locked`);
     }
     const gift = transition.effect === 'confirm' ? await this.createOrder(client, hold, payment, now) : null;
