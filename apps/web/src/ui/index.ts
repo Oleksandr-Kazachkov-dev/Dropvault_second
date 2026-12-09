@@ -11,6 +11,8 @@ export { ReceiptQr } from './ReceiptQr';
 export { SerialPicker, type SerialCell, type SerialPickerProps } from './SerialPicker';
 export { formatInstant } from './Time';
 export { DataTable, type Column } from './DataTable';
+export { DateTimeField } from './DateTimeField';
+export { Disclosure } from './Disclosure';
 export { DROP_STATE_OPTIONS, StateBadge, type DropState } from './StateBadge';
 export { EmptyView, ErrorView, LoadingView, Notice } from './StatusViews';
 export { Main, NavItem, TopBar } from './TopBar';

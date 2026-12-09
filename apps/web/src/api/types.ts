@@ -131,3 +131,42 @@ export interface Receipt {
   buyer: string;
   recipient: string;
 }
+
+/** A drop as the back office lists it: the offer view with all its stock counters. */
+export type AdminDrop = Offer;
+
+export interface CreateDropInput {
+  gameId: string;
+  name: string;
+  category: Category;
+  priceCents: number;
+  stockType: 'pooled' | 'numbered';
+  quantity: number;
+  opensAt: string;
+  endsAt: string;
+  perPlayerLimit: number;
+}
+
+export interface WebhookEventRecord {
+  eventId: string;
+  type: string;
+  deliveryCount: number;
+  outcome: string;
+  firstReceivedAt: string;
+  lastReceivedAt: string;
+}
+
+/** One payment with the player, what was bought and every webhook event received for it, newest first. */
+export interface AdminPayment {
+  paymentId: string;
+  player: string;
+  recipient: string;
+  offer: { id: string; name: string };
+  quantity: number;
+  serials: number[];
+  createdAt: string;
+  amountCents: number;
+  status: PaymentStatus;
+  orderId: string | null;
+  events: WebhookEventRecord[];
+}

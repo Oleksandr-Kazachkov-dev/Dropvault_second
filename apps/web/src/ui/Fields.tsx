@@ -68,15 +68,16 @@ export function Segmented<T extends string>({ label, value, options, onChange, d
 }
 
 /** A single choice from a short list. `emptyLabel` is the "no filter" entry. */
-export function SelectInput<T extends string>({ label, value, options, onChange, emptyLabel }: {
+export function SelectInput<T extends string>({ label, value, options, onChange, emptyLabel, error }: {
   label: string;
   value: T | '';
   options: Array<Option<T>>;
   onChange: (value: T | '') => void;
   emptyLabel: string;
+  error?: string;
 }) {
   return (
-    <TextField select label={label} value={value} onChange={(event) => onChange(event.target.value as T | '')} fullWidth>
+    <TextField select label={label} value={value} onChange={(event) => onChange(event.target.value as T | '')} error={error !== undefined} helperText={error} fullWidth>
       <MenuItem value="">{emptyLabel}</MenuItem>
       {options.map((option) => (
         <MenuItem key={option.value} value={option.value}>

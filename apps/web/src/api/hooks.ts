@@ -1,6 +1,7 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiRequestError, apiFetch } from './client';
-import type { Game, OfferDetail, OfferPage, Payment, Purchase, Receipt, Reservation, ReserveInput, SessionUser, UnitWindow } from './types';
+import type { DropState } from '../ui';
+import type { AdminDrop, AdminPayment, CreateDropInput, Game, OfferDetail, OfferPage, Payment, PaymentStatus, Purchase, Receipt, Reservation, ReserveInput, SessionUser, UnitWindow } from './types';
 
 const ME_KEY = ['me'] as const;
 
@@ -54,6 +55,12 @@ const CATALOG_POLL_MS = 15_000;
 const OFFER_POLL_MS = 5_000;
 /** The checkout return page asks for the payment's status this often until it is final. */
 const PAYMENT_POLL_MS = 1_500;
+
+/** The back office re-reads stock this often while any listed drop is live or sold out (a sold-out drop still changes as holds expire). */
+const ADMIN_LIVE_POLL_MS = 2_000;
+/** With nothing live but something upcoming, look now and then so an opening shows up without a reload. */
+const ADMIN_IDLE_POLL_MS = 15_000;
+const ADMIN_PAYMENTS_POLL_MS = 5_000;
 
 /** The skew of a server timestamp against this browser's clock, taken when the response arrives. */
 const skewOf = (serverNow: string): number => Date.parse(serverNow) - Date.now();
@@ -166,5 +173,39 @@ export function useClaimGift() {
   return useMutation({
     mutationFn: (token: string) => apiFetch<{ claimedAt: string; purchase: Purchase }>('/gifts/claim', { method: 'POST', body: { token } }),
     onSuccess: () => client.invalidateQueries({ queryKey: ['purchases'] }),
+  });
+}
+
+/**
+ * Every drop with its stock counters, newest opening first, optionally only one state. One request carries all the
+ * counters, so live stock costs one call every 2 s however many drops are live, and it stops when nothing needs watching.
+ */
+export function useAdminDrops(state: DropState | '') {
+  return useQuery({
+    queryKey: ['admin', 'drops', state],
+    queryFn: () => apiFetch<AdminDrop[]>(`/admin/drops${state ? `?state=${state}` : ''}`),
+    refetchInterval: (query) => {
+      const drops = query.state.data;
+      if (!drops) return false;
+      if (drops.some((drop) => drop.state === 'live' || drop.state === 'sold_out')) return ADMIN_LIVE_POLL_MS;
+      return drops.some((drop) => drop.state === 'upcoming') ? ADMIN_IDLE_POLL_MS : false;
+    },
+  });
+}
+
+export function useCreateDrop() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (input: CreateDropInput) => apiFetch<AdminDrop>('/admin/drops', { method: 'POST', body: input }),
+    onSuccess: () => Promise.all([client.invalidateQueries({ queryKey: ['admin'] }), client.invalidateQueries({ queryKey: ['offers'] })]),
+  });
+}
+
+/** The newest payments with their whole webhook history, optionally one status. */
+export function useAdminPayments(status: PaymentStatus | '') {
+  return useQuery({
+    queryKey: ['admin', 'payments', status],
+    queryFn: () => apiFetch<AdminPayment[]>(`/admin/payments${status ? `?status=${status}` : ''}`),
+    refetchInterval: ADMIN_PAYMENTS_POLL_MS,
   });
 }

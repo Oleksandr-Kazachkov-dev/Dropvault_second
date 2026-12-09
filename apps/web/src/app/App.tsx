@@ -7,6 +7,8 @@ import { CatalogPage } from '../pages/CatalogPage';
 import { CheckoutReturnPage } from '../pages/CheckoutReturnPage';
 import { ClaimGiftPage } from '../pages/ClaimGiftPage';
 import { LoginPage } from '../pages/LoginPage';
+import { AdminDropsPage } from '../pages/admin/AdminDropsPage';
+import { AdminPaymentsPage } from '../pages/admin/AdminPaymentsPage';
 import { OfferPage } from '../pages/OfferPage';
 import { PurchasesPage } from '../pages/PurchasesPage';
 import { RequireAuth } from './RequireAuth';
@@ -40,6 +42,13 @@ export function App() {
           <Route path="purchases" element={<PurchasesPage />} />
           <Route path="claim/:token" element={<ClaimGiftPage />} />
           <Route path="*" element={<NotFound />} />
+        </Route>
+      </Route>
+      {/* Hidden from players here, and refused for them by the server on every /admin call. */}
+      <Route element={<RequireAuth role="admin" />}>
+        <Route element={<Shell />}>
+          <Route path="admin" element={<AdminDropsPage />} />
+          <Route path="admin/payments" element={<AdminPaymentsPage />} />
         </Route>
       </Route>
     </Routes>

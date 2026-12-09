@@ -2,7 +2,7 @@ import { Navigate, Outlet, useLocation } from 'react-router-dom';
 import { messageOf } from '../api/client';
 import { useMe } from '../api/hooks';
 import type { Role } from '../api/types';
-import { ErrorView, LoadingView, Page } from '../ui';
+import { Button, ErrorView, LoadingView, Page, Stack } from '../ui';
 
 /** Renders the nested routes for a signed-in user; sends everyone else to the login page and back afterwards. */
 export function RequireAuth({ role }: { role?: Role }) {
@@ -22,7 +22,10 @@ export function RequireAuth({ role }: { role?: Role }) {
   if (role && me.data.role !== role) {
     return (
       <Page width="sm">
-        <ErrorView message="You do not have access to this page." />
+        <Stack gap={2}>
+          <ErrorView message="No access. This page is for administrators." />
+          <Stack direction="row"><Button to="/">Back to the catalog</Button></Stack>
+        </Stack>
       </Page>
     );
   }

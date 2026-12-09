@@ -18,6 +18,12 @@ export function Shell() {
               Catalog
             </NavItem>
             {user?.role === 'player' ? <NavItem to="/purchases">My purchases</NavItem> : null}
+            {user?.role === 'admin' ? (
+              <>
+                <NavItem to="/admin" end>Drops</NavItem>
+                <NavItem to="/admin/payments">Orders and payments</NavItem>
+              </>
+            ) : null}
           </>
         }
         actions={
