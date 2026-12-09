@@ -1,0 +1,192 @@
+name: dropvault-ac11
+
+# Every published port is bound to 127.0.0.1. Ports 3000, 3001, 3002 and 8000 are never used.
+# Secrets are generated into the dv-secrets volume on first start; nothing secret lives in this repository.
+
+x-node-healthcheck: &node-healthcheck
+  interval: 5s
+  timeout: 3s
+  retries: 20
+  start_period: 5s
+
+services:
+  secrets-init:
+    image: node:22-bookworm-slim
+    restart: "no"
+    volumes:
+      - dv-secrets:/secrets
+    command:
+      - node
+      - -e
+      - |
+        const fs = require('node:fs');
+        const crypto = require('node:crypto');
+        for (const name of ['db_password', 'webhook_secret']) {
+          const path = '/secrets/' + name;
+          if (!fs.existsSync(path)) {
+            fs.writeFileSync(path, crypto.randomBytes(32).toString('hex'), { mode: 0o644 });
+          }
+        }
+
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    depends_on:
+      secrets-init:
+        condition: service_completed_successfully
+    environment:
+      POSTGRES_USER: dropvault
+      POSTGRES_DB: dropvault
+      POSTGRES_PASSWORD_FILE: /run/dv-secrets/db_password
+    volumes:
+      - dv-pgdata:/var/lib/postgresql/data
+      - dv-secrets:/run/dv-secrets:ro
+    ports:
+      - "127.0.0.1:55433:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dropvault -d dropvault"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    # Cache only: losing it must never affect correctness, so no persistence.
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    ports:
+      - "127.0.0.1:56379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  mailpit:
+    image: axllent/mailpit:v1.31.6
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:58025:8025"
+
+  api:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      secrets-init:
+        condition: service_completed_successfully
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      mailpit:
+        condition: service_started
+    environment:
+      PORT: "4200"
+      DB_HOST: db
+      DB_PORT: "5432"
+      DB_USER: dropvault
+      DB_NAME: dropvault
+      DB_PASSWORD_FILE: /run/dv-secrets/db_password
+      REDIS_URL: redis://redis:6379
+      WEBHOOK_SECRET_FILE: /run/dv-secrets/webhook_secret
+      PAYMENT_PROVIDER_URL: http://payment-mock:4300
+      WEB_PUBLIC_URL: http://127.0.0.1:8180
+      SMTP_HOST: mailpit
+      SMTP_PORT: "1025"
+      # Admin-only test hooks (bulk players, clock offset) for the proof tests. Off by default in code.
+      VERIFY_MODE: "true"
+      RESERVATION_TTL_SECONDS: "420"
+      SWEEP_INTERVAL_MS: "5000"
+    volumes:
+      - dv-secrets:/run/dv-secrets:ro
+    ports:
+      - "127.0.0.1:4200:4200"
+    healthcheck:
+      <<: *node-healthcheck
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4200/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+
+  payment-mock:
+    build:
+      context: .
+      dockerfile: apps/payment-mock/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      secrets-init:
+        condition: service_completed_successfully
+    environment:
+      PORT: "4300"
+      WEBHOOK_SECRET_FILE: /run/dv-secrets/webhook_secret
+      WEBHOOK_URL: http://api:4200/webhooks/payment
+      PUBLIC_URL: http://127.0.0.1:4300
+      VERIFY_MODE: "true"
+    volumes:
+      - dv-secrets:/run/dv-secrets:ro
+    ports:
+      - "127.0.0.1:4300:4300"
+    healthcheck:
+      <<: *node-healthcheck
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4300/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8180:80"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/ > /dev/null"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  # Test runners: `docker compose run --rm --build test` and `... proof`.
+  test:
+    profiles: ["tools"]
+    build:
+      context: .
+      dockerfile: docker/tools.Dockerfile
+    depends_on:
+      secrets-init:
+        condition: service_completed_successfully
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      DB_HOST: db
+      DB_PORT: "5432"
+      DB_USER: dropvault
+      DB_ADMIN_NAME: dropvault
+      DB_NAME: dropvault_test
+      DB_PASSWORD_FILE: /run/dv-secrets/db_password
+      REDIS_URL: redis://redis:6379/1
+      WEBHOOK_SECRET_FILE: /run/dv-secrets/webhook_secret
+    volumes:
+      - dv-secrets:/run/dv-secrets:ro
+    command: ["npm", "test"]
+
+  proof:
+    profiles: ["tools"]
+    build:
+      context: .
+      dockerfile: docker/tools.Dockerfile
+    depends_on:
+      api:
+        condition: service_healthy
+      payment-mock:
+        condition: service_healthy
+    environment:
+      API_URL: http://api:4200
+      MOCK_URL: http://payment-mock:4300
+      ADMIN_USERNAME: admin
+    command: ["npm", "run", "proof", "-w", "proof"]
+
+volumes:
+  dv-secrets:
+  dv-pgdata:

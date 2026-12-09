@@ -186,7 +186,7 @@ The stack is started with `docker compose up -d --build`, and the browser goes t
 
 ## Progress Tracking
 
-- [ ] Task 1: Repo foundation and dev stack
+- [x] Task 1: Repo foundation and dev stack
 - [ ] Task 2: Schema, migrations, seed
 - [ ] Task 3: Clock, auth, roles, verify hooks
 - [ ] Task 4: Catalog API with filters, drop state, static cache
@@ -201,7 +201,7 @@ The stack is started with `docker compose up -d --build`, and the browser goes t
 - [ ] Task 13: Web back office
 - [ ] Task 14: Docs and final verification
 
-**Total Tasks:** 14 | **Completed:** 0 | **Remaining:** 14
+**Total Tasks:** 14 | **Completed:** 1 | **Remaining:** 13
 
 ## Implementation Tasks
 
