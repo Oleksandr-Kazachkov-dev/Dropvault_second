@@ -123,3 +123,25 @@ docker compose exec api node dist/db/demo-drops.js
 docker compose run --rm --build test    # API and payment-mock suites against a test database
 docker compose run --rm --build proof   # the four proof tests against the running stack
 ```
+
+The `test` suites use a separate database and a fake clock. The `proof` suite is black-box: it talks to the
+running stack only through the public api, the admin test hooks (`VERIFY_MODE`, on by default in
+`docker-compose.yml`) and the mock provider's control route, so it needs the stack up (`docker compose up -d --build`).
+It prints one line per proof with the stock numbers and exits 0 only if all pass:
+
+```
+PASS  proof 1  stock=50 sold=50 reserved=0 available=0  500 parallel reserve-and-pay attempts on 50 units: exactly 50 purchases, stock ends at 0
+PASS  proof 2  [2a] stock=10 sold=1 reserved=0 available=9  [2b] stock=100 sold=0 reserved=2 available=98  one serial has one winner; ...
+PASS  proof 3  stock=5 sold=1 reserved=0 available=4  a success delivered 3 times and a late failed after it give exactly 1 order and correct stock
+PASS  proof 4  stock=2 sold=0 reserved=2 available=0  with a controlled clock an unpaid hold expires, its units return to stock and another player takes them
+ALL PROOFS PASSED
+```
+
+1. 500 players reserve, pay and confirm in parallel on 50 units: exactly 50 purchases, 450 `INSUFFICIENT_STOCK`.
+2. 20 players reserve serial 7 together: one winner; one player sends 20 parallel reserves against a limit of 2: two units.
+3. The same success webhook three times, then a late failure: one order, `succeeded`, stock `sold=1`.
+4. An unpaid hold expires after the api clock is advanced, its units return to stock and another player reserves them.
+
+Each run leaves `[proof]` drops and `proof-...` players in the database; `docker compose down -v` resets everything.
+In Claude Code the same run is the project skill `verify-dropvault` (`.claude/skills/verify-dropvault/SKILL.md`),
+which runs the command above and reports the table without editing anything.

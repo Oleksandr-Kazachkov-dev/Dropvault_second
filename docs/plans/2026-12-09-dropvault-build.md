@@ -195,13 +195,13 @@ The stack is started with `docker compose up -d --build`, and the browser goes t
 - [x] Task 7: Checkout, webhooks, payment state machine, orders, receipts
 - [x] Task 8: Gifts, claim links, My purchases
 - [x] Task 9: Back-office API
-- [ ] Task 10: Four proof tests and the verify skill
+- [x] Task 10: Four proof tests and the verify skill
 - [ ] Task 11: Web theme, component layer, shell, login, catalog
 - [ ] Task 12: Web player flows
 - [ ] Task 13: Web back office
 - [ ] Task 14: Docs and final verification
 
-**Total Tasks:** 14 | **Completed:** 9 | **Remaining:** 5
+**Total Tasks:** 14 | **Completed:** 10 | **Remaining:** 4
 
 ## Implementation Tasks
 
@@ -635,10 +635,14 @@ The stack is started with `docker compose up -d --build`, and the browser goes t
 
 **Definition of Done:**
 
-- [ ] `docker compose run --rm --build proof` exits 0 three runs in a row, and each run prints 4 PASS lines with stock numbers.
-- [ ] With each guard removed in turn, the matching proof fails (1, 2a, 2b). After restoring, all pass.
-- [ ] The skill file states the commands it runs and the report format. Following it in Claude Code produces the report.
-- [ ] Verify: `docker compose up -d --build && docker compose run --rm --build proof`
+- [x] `docker compose run --rm --build proof` exits 0 three runs in a row, and each run prints 4 PASS lines with stock numbers.
+- [x] With each guard removed in turn, the matching proof fails (1, 2a, 2b). After restoring, all pass.
+- [x] The skill file states the commands it runs and the report format. Following it in Claude Code produces the report.
+- [x] Verify: `docker compose up -d --build && docker compose run --rm --build proof`
+- Deviations from the Key Decisions: the suite lives in the existing `proof/` workspace (config and vitest config came from Task 1; `proof/package.json` no longer passes with no tests). Files: `proof/src/client.ts` (black-box client: login, `[proof]` drop creation at the api clock, players, clock hooks, mock deliver, `settle` polling that returns the last value so a timeout becomes an assertion with real numbers), `proof/src/report.ts` (reporter reading `task.meta.proof`), four test files. Proof 2b asserts exactly 2 units and 18 `LIMIT_EXCEEDED` (stricter than the brief's "at most 2": a correct system yields exactly 2, and a transient 500 would also show). Proof 1 also asserts 50 distinct order ids; proof 2a also asserts the other nine serials stay free and the payment lists serial 7; proof 3 also reads the buyer's `/me/purchases` (one confirmed order, one receipt) and the event outcomes (`applied` x3 deliveries, late failed `ignored`); proof 4 first waits for the stock to read `reserved=0 available=2` (the sweeper, 5 s) before player B reserves, so "units return to stock" is asserted and not implied. Each test records its label first and its stock numbers before asserting. The report prints one line per proof (proof 2 carries both 2a and 2b) and ends `ALL PROOFS PASSED`. The `proof` compose service needed no change. Drops are open for one hour of api time and stay in the catalog labelled `[proof]`.
+- Negative checks, all with the correct code restored byte for byte afterwards and the api rebuilt on it (no `git stash`; sources compared with `cmp`): with all five guards removed at once in the running stack (they hit different proofs) every proof failed at its own assertion. **Proof 1**, stock condition `stock - sold - reserved >= n` removed: still `sold=50` because the CHECK holds, but the 450 refusals were `INTERNAL_ERROR` instead of `INSUFFICIENT_STOCK`. **Proof 2a**, `status = 'free'` removed from the serial hold: 10 winners for serial 7 (the other 10 `INTERNAL_ERROR` from the CHECK) instead of 1. **Proof 2b**, advisory lock removed: failed on the first run, one player got 18 units against a limit of 2. **Proof 3**, `succeeded` no longer final in the state machine: payment ended `failed`. **Proof 4**, expiry select disabled: stock stayed `reserved=2 available=0` after the clock moved. Then, in a throwaway compose project `dvneg` (own network, volumes and no published ports; torn down with `down -v --rmi local`, no containers, volumes or networks left), with the stock condition removed **and** `offers_counters_check` dropped: proof 1 failed with 500 purchases, `sold=500 available=-450`, while proofs 2 to 4 still passed there. Two guards beyond the plan's list (proof 3's terminal state, proof 4's expiry) were also proven. **Not independently proven:** the webhook event dedup (`webhook_events` primary key) on its own, because the terminal state and the unique order per payment back it up; the mock-side repeat; and the sweeper lock `FOR UPDATE SKIP LOCKED` under several workers (Task 5's tests cover it).
+- Not exercised: following the skill through the Skill tool in Claude Code. A new project skill is only listed when a session starts, so I ran the two commands it contains by hand and its report format is the one the run printed. The skill is a text file with no executable parts.
+- Results (fresh): proof run 3 times in a row on the correct code, then once more with the plan's exact command `docker compose up -d --build && docker compose run --rm --build proof`: exit 0, four PASS lines each time (about 7 s per run); typecheck 0, lint 0; the api (70) and payment-mock (8) suites were last run before this task and no api source changed (restored byte for byte).
 
 ### Task 11: Web theme, component layer, shell, login, catalog
 

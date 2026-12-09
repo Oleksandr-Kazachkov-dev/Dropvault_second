@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "proof": "vitest run --passWithNoTests",
+    "proof": "vitest run",
     "typecheck": "tsc --noEmit -p tsconfig.json"
   }
 }
