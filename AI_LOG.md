@@ -96,3 +96,13 @@ Message after the audit report, which listed two findings and asked whether to f
 ~~~~
 Fix the findings
 ~~~~
+
+Message after the findings were fixed (free text, quoted exactly). Claude asked what to do, because a full README already existed:
+
+~~~~
+Create readme
+~~~~
+
+| Question | Answer |
+|---|---|
+| README.md already exists and matches the code; the only change since the last commit is a stray `# Dropvault_second` line. What should I do? | `Short front-page README` |

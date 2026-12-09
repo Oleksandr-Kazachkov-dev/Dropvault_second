@@ -397,7 +397,7 @@ default) units can still be sold. Cancelling holds would need refunds and is a d
 | No oversell (pooled), no double serial, purchase limit | `sold + reserved <= stock`; each serial sold once; the limit never exceeded | Proof tests 1 and 2 (`proof/test/1-pooled-no-oversell.proof.test.ts`, `proof/test/2-serial-and-limit.proof.test.ts`), backed by the database constraints in decisions 1 and 2 |
 | Webhook correctness | Exactly one outcome per payment | Proof test 3 (`proof/test/3-webhook-idempotency.proof.test.ts`), decision 4 |
 | Reservation expiry | Units back in stock after the hold time, the same result every run | Proof test 4 (`proof/test/4-expiry-controlled-clock.proof.test.ts`, injected clock, no waiting), decision 3 |
-| Time to first run | Clean machine to a running system in under 10 minutes | README, "Run"; the timed clean-clone run is recorded there |
+| Time to first run | Clean machine to a running system in under 10 minutes | README, "Run" (the command); the timed clean-clone run is recorded in `docs/README-full.md`, "Run" |
 | Caching, latency, security, own KPI | Written | The sections below |
 | Scale | What breaks first at drop opening | "Scale write-up" |
 
