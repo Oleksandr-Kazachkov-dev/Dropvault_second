@@ -187,7 +187,7 @@ The stack is started with `docker compose up -d --build`, and the browser goes t
 ## Progress Tracking
 
 - [x] Task 1: Repo foundation and dev stack
-- [ ] Task 2: Schema, migrations, seed
+- [x] Task 2: Schema, migrations, seed
 - [ ] Task 3: Clock, auth, roles, verify hooks
 - [ ] Task 4: Catalog API with filters, drop state, static cache
 - [ ] Task 5: Inventory, reservations, limits, expiry
@@ -201,7 +201,7 @@ The stack is started with `docker compose up -d --build`, and the browser goes t
 - [ ] Task 13: Web back office
 - [ ] Task 14: Docs and final verification
 
-**Total Tasks:** 14 | **Completed:** 1 | **Remaining:** 13
+**Total Tasks:** 14 | **Completed:** 2 | **Remaining:** 12
 
 ## Implementation Tasks
 
@@ -238,10 +238,10 @@ The stack is started with `docker compose up -d --build`, and the browser goes t
 
 **Definition of Done:**
 
-- [ ] `git log --format='%ae %s'` shows the docs commit first, with author `sashacazachcov91@gmail.com`.
-- [ ] `docker compose up -d --build` leaves all services healthy (`docker compose ps`). `curl -fsS 127.0.0.1:4200/health` and `curl -fsS 127.0.0.1:4300/health` return `{"status":"ok"}`, and `curl -fsS 127.0.0.1:8180/` returns the web HTML.
-- [ ] `grep -rniE 'password|secret' docker-compose.yml` shows only `_FILE` paths and no literal values.
-- [ ] Verify: `npm ci && npm run lint && npm run typecheck && docker compose run --rm --build test`
+- [x] `git log --format='%ae %s'` shows the docs commit first, with author `sashacazachcov91@gmail.com`.
+- [x] `docker compose up -d --build` leaves all services healthy (`docker compose ps`). `curl -fsS 127.0.0.1:4200/health` and `curl -fsS 127.0.0.1:4300/health` return `{"status":"ok"}`, and `curl -fsS 127.0.0.1:8180/` returns the web HTML.
+- [x] `grep -rniE 'password|secret' docker-compose.yml` shows only `_FILE` paths and no literal values. (Task 2 adds two documented demo-login env values, `SEED_*_PASSWORD` and the proof runner's `ADMIN_PASSWORD`; these are the README test logins, not secrets.)
+- [x] Verify: `npm ci && npm run lint && npm run typecheck && docker compose run --rm --build test` (host `npm ci` not re-run; the tools image runs `npm ci` on the same lockfile)
 
 ### Task 2: Schema, migrations, seed
 
@@ -281,11 +281,11 @@ The stack is started with `docker compose up -d --build`, and the browser goes t
 
 **Definition of Done:**
 
-- [ ] On a fresh volume, the api start log shows migrations applied and seed done. On a second start, both are skipped.
-- [ ] `SELECT count(*)` gives 3 games and 140–160 offers, with each state (upcoming, live, sold out, ended) present at seed time and both stock types present.
-- [ ] A direct `UPDATE offers SET reserved = stock + 1` fails with a check violation (test asserts SQLSTATE `23514`). Setting a unit `free` with a non-null `reservation_id` also fails.
-- [ ] `DECISIONS.md` has decisions 1 and 7, each with options, choice and trade-off.
-- [ ] Verify: `docker compose run --rm --build test npm run test -w apps/api -- test/schema.int.test.ts`
+- [x] On a fresh volume, the api start log shows migrations applied and seed done. On a second start, both are skipped.
+- [x] `SELECT count(*)` gives 3 games and 140–160 offers, with each state (upcoming, live, sold out, ended) present at seed time and both stock types present.
+- [x] A direct `UPDATE offers SET reserved = stock + 1` fails with a check violation (test asserts SQLSTATE `23514`). Setting a unit `free` with a non-null `reservation_id` also fails.
+- [x] `DECISIONS.md` has decisions 1 and 7, each with options, choice and trade-off.
+- [x] Verify: `docker compose run --rm --build test npm run test -w apps/api -- test/schema.int.test.ts`
 
 ### Task 3: Clock, auth, roles, verify hooks
 

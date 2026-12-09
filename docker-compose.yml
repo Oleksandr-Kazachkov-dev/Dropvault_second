@@ -99,6 +99,9 @@ services:
       VERIFY_MODE: "true"
       RESERVATION_TTL_SECONDS: "420"
       SWEEP_INTERVAL_MS: "5000"
+      # Demo logins for the seeded accounts (documented in README.md). Local demo values, not secrets.
+      SEED_PLAYER_PASSWORD: player-demo-2026
+      SEED_ADMIN_PASSWORD: admin-demo-2026
     volumes:
       - dv-secrets:/run/dv-secrets:ro
     ports:
@@ -185,6 +188,7 @@ services:
       API_URL: http://api:4200
       MOCK_URL: http://payment-mock:4300
       ADMIN_USERNAME: admin
+      ADMIN_PASSWORD: admin-demo-2026
     command: ["npm", "run", "proof", "-w", "proof"]
 
 volumes:

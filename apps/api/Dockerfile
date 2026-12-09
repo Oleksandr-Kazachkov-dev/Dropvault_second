@@ -16,6 +16,7 @@ WORKDIR /repo
 COPY --from=build /repo/node_modules node_modules
 COPY --from=build /repo/apps/api/package.json apps/api/package.json
 COPY --from=build /repo/apps/api/dist apps/api/dist
+COPY --chmod=755 apps/api/docker-entrypoint.sh apps/api/docker-entrypoint.sh
 USER node
 WORKDIR /repo/apps/api
-CMD ["node", "dist/main.js"]
+CMD ["./docker-entrypoint.sh"]

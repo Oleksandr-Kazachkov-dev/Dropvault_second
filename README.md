@@ -31,6 +31,26 @@ All ports are bound to 127.0.0.1. Secrets (database password, webhook secret) ar
 into the `dv-secrets` Docker volume on first start; nothing secret is in this repository.
 `docker compose down -v` removes the volumes, including the secrets and the database, together.
 
+On the first start the api applies the database migrations and seeds demo data (3 games, 150
+offers in every drop state, both stock types); on later starts both steps are skipped.
+
+## Test logins
+
+Local demo accounts, created by the seed. The passwords are set in `docker-compose.yml`
+(`SEED_PLAYER_PASSWORD`, `SEED_ADMIN_PASSWORD`).
+
+| Role | Username | Password |
+|---|---|---|
+| Player | `alice`, `bob`, `carol`, `dave`, `erin`, `frank` | `player-demo-2026` |
+| Admin (back office) | `admin` | `admin-demo-2026` |
+
+The seed also creates "Demo drop A (pooled)" and "Demo drop B (numbered)". To make them open 5
+and 20 minutes from now (only the drop window changes, never stock):
+
+```bash
+docker compose exec api node dist/db/demo-drops.js
+```
+
 ## Tests
 
 ```bash
