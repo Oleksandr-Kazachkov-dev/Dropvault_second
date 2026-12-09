@@ -60,3 +60,15 @@ Further message in the build session, sent while Task 7 was in progress:
 ~~~~
 countinue
 ~~~~
+
+Answer at the verification gate (the question offered Approve, Fix or Manual; the owner typed free text instead, quoted exactly):
+
+| Question | Answer |
+|---|---|
+| Verification finished, plan still COMPLETE. Approve, fix the seed deviation, or test manually? | `Start adversial review` |
+
+Message after the first adversarial review report (free text, quoted exactly):
+
+~~~~
+fix the findings
+~~~~

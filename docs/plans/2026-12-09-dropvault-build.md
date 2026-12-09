@@ -3,9 +3,9 @@
 Created: 2026-12-09
 Author: sashacazachcov91@gmail.com
 Agent: Claude Code
-Status: COMPLETE
+Status: PENDING
 Approved: Yes
-Iterations: 0
+Iterations: 1
 Worktree: No
 Type: Feature
 
@@ -200,8 +200,9 @@ The stack is started with `docker compose up -d --build`, and the browser goes t
 - [x] Task 12: Web player flows
 - [x] Task 13: Web back office
 - [x] Task 14: Docs and final verification
+- [ ] Task 15: Fix the findings of the adversarial review
 
-**Total Tasks:** 14 | **Completed:** 14 | **Remaining:** 0
+**Total Tasks:** 15 | **Completed:** 14 | **Remaining:** 1
 
 ## Implementation Tasks
 
@@ -786,6 +787,39 @@ The stack is started with `docker compose up -d --build`, and the browser goes t
 - [x] Verify: `npm run lint && npm run typecheck && npm run build && docker compose run --rm --build test && docker compose run --rm --build proof` (each step run as its own command, all exit 0).
 - Notes: the "Claude was wrong" case in `DECISIONS.md` is the Task 7 weak race test above (found by removing `sell`, the test stayed green). Human review and automated review are separate there, and no human code review is recorded, so none is claimed. Real figures used in the written KPIs: the 500-attempt timings; the dev database shows 1,115 confirmed and 102 expired reservations, 0 active holds past expiry by more than 10 s, 0 offers where `reserved` differs from the active holds, 0 where `sold + reserved > stock` (no hold was active at that moment, so this shows nothing was left behind, not a load result). **Not measured:** catalog latency (no load test); per-request reserve latency (the proof reports burst time only); the scale write-up is reasoning from the 500-attempt burst, not a test at 300,000.
 - Stale line found in this plan: the Out of Scope list says retrying a payment after a `failed` event is not built; the code and the Task 12 browser run show a retry on the same hold works. The README and `DECISIONS.md` follow the code.
+
+### Task 15: Fix the findings of the adversarial review
+
+Added in verify iteration 1. The owner started an adversarial review at the verify gate and then said "fix the findings" (both in `AI_LOG.md`). Two independent read-only reviewers read the code (pass 1: stock, payments, webhooks, gifts, expiry and their tests; pass 2: authorization, sessions, catalog and cache, admin, web, infra and their tests). I re-checked each finding against the code before acting on it. IDs below are the pass 1 report's.
+
+**Objective:**
+- Fix every confirmed defect, each behaviour change with a failing test first.
+- Make the tests able to fail when the guard they claim to protect is gone.
+- Correct the written claims the code did not back.
+
+**Files:**
+
+- Modify: `apps/api/src/reservations/reservations.service.ts`, `reservations/dto.ts`, `reservations/expiry.sweeper.ts`, `payments/webhook.service.ts`, the matching tests in `apps/api/test/`, `proof/test/3-webhook-idempotency.proof.test.ts` (+ `proof/src/client.ts` only if needed), `DECISIONS.md`, `README.md`, `AI_LOG.md`, this plan. Pass 2 findings add their own files below once checked.
+
+**Key Decisions / Notes:**
+
+- **F1 (limit exceeded by a webhook in flight at expiry), fix:** the limit count includes every `active` hold of the recipient whether or not its `expires_at` has passed, plus `confirmed`. The reserve path has already released every due hold it can lock, so a due hold that is still `active` is one another transaction holds a lock on (a confirmation in flight), and it must count. Alternative: make the webhook take the same advisory lock and read the time after its lock wait. Rejected: it adds blocking on the hot path and changes which late webhooks are honoured. Accepted trade-off: for the instant a sweeper transaction holds a due hold, a reserve for that recipient is refused with `LIMIT_EXCEEDED` instead of being allowed; a retry a moment later succeeds. `DECISIONS.md` now says the webhook judges lateness at the time it received the event, not at the time it finished waiting for locks.
+- **F5 (`succeeded` to `failed` only blocked in the state machine):** the payment `UPDATE` carries `AND status IN ('pending','failed')`, so a regression of a final state fails closed (the transaction rolls back) instead of writing. Alternative: a trigger in a new migration. Not built: it is a schema change and the guard plus the existing state-machine test cover the path; recorded in `DECISIONS.md` as an option. The one dev-database row left behind by my own earlier mutation check is repaired.
+- **F6 (one failing hold stops the sweeper), fix:** the sweeper isolates a failing hold, logs it and carries on with the next one.
+- **F7 (event id reused with another body), fix:** a redelivery must carry the same `type`; otherwise 409 `EVENT_ID_REUSED`.
+- **F8 (verify-mode clock can move backwards) and F12 (a gift counts toward the recipient, so a hostile player can use up their limit, and the recipient lookup reveals which usernames exist):** documented, not changed. F12 follows the brief and invariant 4; a consent step and rate limiting are listed as not built.
+
+**Definition of Done:**
+
+- [ ] F2: a serial outside the 32-bit range is a 400, with a test that failed before the fix.
+- [ ] F1: a test holds the due hold's row lock, reserves for the same recipient and is refused with `LIMIT_EXCEEDED`; it failed before the fix and fails again with the fix removed.
+- [ ] F3: a test buys the full limit through a webhook and is refused on the next reserve; it fails with `'confirmed'` removed from the count.
+- [ ] F4: both race outcomes (sweeper first, webhook first) are proven deterministically, and the 50-race test no longer claims more than it asserts.
+- [ ] F5, F6, F7: guards in place with tests (F6 and F7 failed first); F5 is covered by the existing late-failed-after-succeeded tests and a mutation check.
+- [ ] F9: proof 3 gains a concurrent-duplicates case. F10: no `.every` on a possibly empty list. F11: one mixed-traffic test on a hot offer.
+- [ ] Written claims corrected (`DECISIONS.md`, `README.md`), with a new own-KPI query for orders whose payment is not `succeeded`.
+- [ ] Pass 2 findings checked one by one: each fixed with a test, or recorded here with the reason it was not.
+- [ ] Full re-verification on the fixed code: typecheck, lint, build, api and payment-mock suites, proofs 3 times, browser drivers, scoped re-review.
 
 ## E2E Results
 
