@@ -163,7 +163,13 @@ interface SeedData {
   units: NewUnit[];
 }
 
-/** Turn the planned offers into rows for every table, including the purchases that explain each sold counter. */
+/**
+ * Turn the planned offers into rows for every table, including the purchases that explain each sold counter.
+ * SHORTCUT: this bulk-loads `sold` counters and sold units directly, outside InventoryService (CLAUDE.md invariant 3).
+ * That is safe only because it runs once, before any request, and the database constraints check every inserted row
+ * (`offers_counters_check`, `units_holder_check`). Route it through InventoryService if the seed ever has to run
+ * against a database that is serving traffic.
+ */
 function buildRows(offers: readonly PlannedOffer[], gameIds: readonly string[], playerIds: readonly string[], now: Date): Omit<SeedData, 'users' | 'games'> {
   const data: Omit<SeedData, 'users' | 'games'> = { offers: [], reservations: [], payments: [], webhookEvents: [], orders: [], receipts: [], units: [] };
   const stamp = (date: Date): string => date.toISOString();

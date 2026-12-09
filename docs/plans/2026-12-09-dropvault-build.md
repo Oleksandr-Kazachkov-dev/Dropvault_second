@@ -3,7 +3,7 @@
 Created: 2026-12-09
 Author: sashacazachcov91@gmail.com
 Agent: Claude Code
-Status: PENDING
+Status: COMPLETE
 Approved: Yes
 Iterations: 0
 Worktree: No
@@ -786,3 +786,41 @@ The stack is started with `docker compose up -d --build`, and the browser goes t
 - [x] Verify: `npm run lint && npm run typecheck && npm run build && docker compose run --rm --build test && docker compose run --rm --build proof` (each step run as its own command, all exit 0).
 - Notes: the "Claude was wrong" case in `DECISIONS.md` is the Task 7 weak race test above (found by removing `sell`, the test stayed green). Human review and automated review are separate there, and no human code review is recorded, so none is claimed. Real figures used in the written KPIs: the 500-attempt timings; the dev database shows 1,115 confirmed and 102 expired reservations, 0 active holds past expiry by more than 10 s, 0 offers where `reserved` differs from the active holds, 0 where `sold + reserved > stock` (no hold was active at that moment, so this shows nothing was left behind, not a load result). **Not measured:** catalog latency (no load test); per-request reserve latency (the proof reports burst time only); the scale write-up is reasoning from the 500-attempt burst, not a test at 300,000.
 - Stale line found in this plan: the Out of Scope list says retrying a payment after a `failed` event is not built; the code and the Task 12 browser run show a retry on the same hold works. The README and `DECISIONS.md` follow the code.
+
+## E2E Results
+
+Fresh run in the verify phase on the rebuilt dev stack (web bundle `index-D6cddwlq.js`, api and payment mock recreated from the committed code, `/admin/payments` answering 200 / 403 / 401 for admin / player / anonymous). Browser: headless system Chrome driven by playwright-core (tiers 1 and 2 of the browser chain were unavailable: no Chrome extension, and the DevTools MCP profile is held by a Chrome this session does not own, which was left alone). Every UI result is compared with the API, the mail catcher or a QR decode, not with the page alone.
+
+| Scenario | Priority | Result | Fix Attempts | Notes |
+|----------|----------|--------|--------------|-------|
+| TS-001 Catalog filters with the date-time range control | High | PASS | 0 | 34 of 34 checks (the 401s logged are the pre-login `/auth/me` and a deliberate wrong password) |
+| TS-002 Pooled purchase confirmed by webhook, receipt QR | Critical | PASS | 0 | part of 69 of 69 |
+| TS-003 Numbered stock with the keyboard serial picker | Critical | PASS | 0 | part of 69 of 69; keyboard only |
+| TS-004 Upcoming drop cannot be reserved before it opens | High | PASS | 0 | part of 69 of 69; a direct POST gets 409 `DROP_NOT_OPEN` |
+| TS-005 Failed and slow payments | High | PASS | 0 | part of 69 of 69; the retry on the same hold is checked |
+| TS-006 Gift with a one-time claim link | High | PASS | 0 | part of 69 of 69 (the 404 for another player and 410 for a second open are the intended answers) |
+| TS-007 Back office, role protection and live stock | Critical | PASS | 0 | 35 of 35; live stock shown within about 2 s with no reload |
+
+Design Notes: `impeccable` is not installed, so the design-quality detector was skipped.
+
+## Verification Report
+
+**Automated checks (fresh, on the final code):** typecheck 0, lint 0, build 0, api 71 tests in 10 files and payment-mock 8 tests all passing, proof suite passing again after the last change (and three runs in a row before it). Browser: 138 of 138 checks across TS-001 to TS-007.
+
+**Changes review (`changes-review` sub-agent, agent mode, committed range `9e05208..HEAD`, 170 files):** compliance high, quality high, goal achieved, 13 of 16 truths verified, 3 uncertain. One finding, `should_fix`: `seed.ts` writes `sold` counters and sold units directly, outside `InventoryService`, which CLAUDE.md invariant 3 forbids ("no other file changes stock counters or unit status"). **Disposition: confirmed as a real deviation, not fixed in code, flagged for the owner.** The seed bulk-loads about a thousand historical purchase rows in set-based inserts; routing it through `InventoryService` means rewriting it as per-order hold-and-sell calls at past timestamps, which changes inventory write semantics that CLAUDE.md says to confirm with the owner first. What I did instead: the exception is stated openly in `DECISIONS.md` (decisions 1 and 2) and now also in the code as a `SHORTCUT:` marker on `buildRows` naming the ceiling and the trigger (comment only, no behaviour change). The unsafe case is bounded: the seed runs once before any request, and `offers_counters_check` and `units_holder_check` validate every inserted row. The owner's choices are to accept the exception and add a named seed exception to CLAUDE.md (an owner file, not edited here), or to have the seed refactored through `InventoryService`.
+
+**Plan compliance (own audit):** every task's files exist and are non-stub; the one planned file not created is `RequireAdmin.tsx` (documented deviation, `RequireAuth role="admin"` is reused). There is no `## Goal Verification` section in this plan, so the goal check is the Summary goal and each task's Definition of Done, all ticked with evidence. Risk mitigations evidenced: pool max 20 and its decision (`db/pool.ts`), one lock order with concurrent tests, the clock offset only under `VERIFY_MODE` and reset in proof 4's `afterAll`, the MUI X Pro ban in `eslint.config.mjs`, the Claude-was-wrong case cited, and the DECISIONS claims re-checked by an independent audit. Shortcut markers in the code (all name a ceiling and a trigger): `payment-mock/src/store.ts`, `purchases.service.ts` (no paging), `expiry.sweeper.ts` (one transaction per hold), `admin.service.ts` (no paging), `gifts/mailer.ts` (plain SMTP), `gifts.service.ts` (mail sent once), and the new one on the seed.
+
+**Plan drift found:** the Assumptions section says the seeded players are `player1` to `player6`; they are `alice`, `bob`, `carol`, `dave`, `erin`, `frank` (the README lists them correctly). The Out of Scope list still says a payment cannot be retried after a `failed` event; it can.
+
+**Not Verified:**
+
+| Not Verified | Reason |
+|---|---|
+| Catalog latency, per-request reserve latency, and anything at 300,000 players | No load test was run; the proof reports burst time only (DECISIONS.md says so) |
+| Files the changes review did not read: `catalog/**`, `admin.service.ts`, `clock/**`, `payment-mock/**`, `apps/web/**`, compose secrets handling, the test files | Review tool budget; covered instead by the independent DECISIONS audit (about 110 claims), the mutation checks recorded per task and the browser runs, not by a second line-by-line review |
+| Human code review | None recorded; the owner reviews live |
+| Real-time 7 minute expiry | Seen only with the controlled test clock (proof 4 and the browser run) |
+| A cold clean-machine start that has to pull images | Base images were already local; the 38 s figure is the build and start only |
+| Design-quality detector | `impeccable` not installed |
+| Plan registration as COMPLETE with the Pilot CLI | The harness refused the command in this session; the plan header carries `Status: COMPLETE` |
