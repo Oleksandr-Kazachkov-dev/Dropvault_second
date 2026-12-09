@@ -191,7 +191,7 @@ The stack is started with `docker compose up -d --build`, and the browser goes t
 - [x] Task 3: Clock, auth, roles, verify hooks
 - [x] Task 4: Catalog API with filters, drop state, static cache
 - [x] Task 5: Inventory, reservations, limits, expiry
-- [ ] Task 6: Payment mock provider
+- [x] Task 6: Payment mock provider
 - [ ] Task 7: Checkout, webhooks, payment state machine, orders, receipts
 - [ ] Task 8: Gifts, claim links, My purchases
 - [ ] Task 9: Back-office API
@@ -201,7 +201,7 @@ The stack is started with `docker compose up -d --build`, and the browser goes t
 - [ ] Task 13: Web back office
 - [ ] Task 14: Docs and final verification
 
-**Total Tasks:** 14 | **Completed:** 5 | **Remaining:** 9
+**Total Tasks:** 14 | **Completed:** 6 | **Remaining:** 8
 
 ## Implementation Tasks
 
@@ -446,10 +446,13 @@ The stack is started with `docker compose up -d --build`, and the browser goes t
 
 **Definition of Done:**
 
-- [ ] The signature test checks a fixed secret, timestamp and body against a known HMAC hex.
-- [ ] `deliver {events:[{type:'payment.succeeded',repeat:3},{type:'payment.failed'}]}` against a local capture server gives 4 POSTs: 3 with an identical `eventId` and a valid signature, then 1 failed.
-- [ ] With `delayMs`, the order of arrival follows the delays (out-of-order delivery is possible).
-- [ ] Verify: `docker compose run --rm --build test npm run test -w apps/payment-mock`
+- [x] The signature test checks a fixed secret, timestamp and body against a known HMAC hex (computed with `openssl dgst`, not with the code under test).
+- [x] `deliver {events:[{type:'payment.succeeded',repeat:3},{type:'payment.failed'}]}` against a local capture server gives 4 POSTs: 3 with an identical `eventId` and a valid signature, then 1 failed.
+- [x] With `delayMs`, the order of arrival follows the delays (out-of-order delivery is possible).
+- [x] Verify: `docker compose run --rm --build test npm run test -w apps/payment-mock`
+- Deviations from the Key Decisions: the routes live in `src/server.ts` (a `createMockServer(config)` factory), not in `main.ts`, so the tests can start the mock on an ephemeral port; `main.ts` only reads the environment. `--passWithNoTests` is removed from the mock's test script. Extra behaviour covered by tests: `parallel: true` sends duplicates at the same moment, an event asked for again later is byte-identical, `returnUrl` must be http(s), the same payment id with other details is 409, the redirect after the slow outcome does not wait for the delivery.
+- Verified by mutation (each failed a named test, then restored byte for byte): HMAC formula, VERIFY_MODE gate, fixed event record, delay ordering, parallel mode, retry, non-blocking redirect, conflict on different details, `returnUrl` protocol check. The pay-page test found a bug in the mock's own code: an unknown payment destroyed the socket instead of answering 404, because the 200 header was written before the lookup (fixed: look up first).
+- Live check on the compose container: health, register, pay page (3 buttons), and a real delivery to the api over the compose network (no webhook route yet, so 404 and 4 attempts after the 1/2/4 s backoff); the mock's log holds no secret.
 
 ### Task 7: Checkout, webhooks, payment state machine, orders, receipts
 
