@@ -41,12 +41,98 @@ scale write-up addresses.
 
 ## 2. Concurrency control
 
-Not written yet (Task 5). Will also record the single lock order used everywhere and the maximum quantity
-per reservation.
+**Question.** How do we stop two buyers taking the last unit, the same serial, or one player going over the
+per-recipient limit, when requests arrive in parallel and several api instances run?
+
+**Options considered**
+
+| Option | For | Against |
+|---|---|---|
+| In-process mutex or queue | Simple | Useless with two api instances; a restart loses it; invariant 4 forbids it |
+| `SERIALIZABLE` transactions with retries | The database proves correctness | Under a drop most attempts conflict and retry; retry storms exactly when load peaks |
+| Optimistic version column | No waiting | Same retry storm; every loser redoes the work |
+| Read, then `SELECT ... FOR UPDATE`, then write | Familiar | Longer lock hold; the check and the write are separate statements that must be kept in step |
+| One conditional `UPDATE` per counter, plus an advisory lock for the limit, plus CHECK constraints | The check and the write are one atomic statement; losers fail fast with a precise reason | The counter row of a hot offer is a serialization point |
+
+**Choice: conditional statements, a per-recipient advisory lock, and the database constraints as the backstop.**
+
+- **Stock counters:** `UPDATE offers SET reserved = reserved + n WHERE id = $1 AND opens_at <= now AND ends_at > now
+  AND stock - sold - reserved >= n`. Zero rows means refused; a follow-up read only picks the reason
+  (`DROP_NOT_OPEN`, `DROP_ENDED`, `INSUFFICIENT_STOCK`). The row lock on the offer serializes holders of the
+  same offer. If this statement were ever wrong, `offers_counters_check` (decision 1) still rejects the write.
+- **Serials:** `UPDATE units SET status = 'reserved' ... WHERE serial = ANY($s) AND status = 'free'`. If it
+  changes fewer rows than requested, the code throws and the whole transaction rolls back, so a request is
+  all or nothing. "Any available" picks the lowest free serials with `FOR UPDATE SKIP LOCKED`.
+- **Per-player limit:** `pg_advisory_xact_lock(hashtextextended(recipient || ':' || offer, 0))`, then the
+  recipient's held quantity is counted under that lock and compared with the offer's `per_player_limit`.
+  Requests for the same recipient and offer queue up; others never wait on each other. The count is
+  `confirmed` plus `active and not yet due`, and a gift counts for the recipient, not the buyer.
+- **Stock writes live in one module** (`apps/api/src/inventory`). Reservation code decides, inventory code writes.
+
+**One lock order, everywhere.** Every transaction takes locks in this order and skips the ones it does not need:
+
+1. the `webhook_events` row for the event being handled (decision 4)
+2. the per-recipient, per-offer advisory lock
+3. `reservations` rows
+4. the `offers` row
+5. `units` rows
+6. the `payments` row
+7. `orders`, `receipts`, `gifts` (inserts)
+
+Reserve takes 2, then inserts its own new reservation (3), then 4 and 5. Expiry takes 3, then 4 and 5. Payment and
+webhook steps (decision 4) slot into the same list. Because every path moves forward through it, no two
+transactions can wait on each other in a circle, so the code has no deadlock retry loop. No payment-provider
+call is made while any of these locks is held.
+
+**Trade-off accepted.** One offer is one hot row: every hold on a single drop passes through its `offers` row,
+so throughput on one drop is bounded by how fast PostgreSQL can update one row (the scale write-up says what
+changes first). A request can also see `INSUFFICIENT_STOCK` for a moment while another worker is in the middle
+of releasing a due hold, because that hold's row is skipped rather than waited for; retrying succeeds.
 
 ## 3. Reservation state and expiry
 
-Not written yet (Task 5).
+**Question.** What states does a reservation have, how long does it live, and who releases it when time runs out?
+
+**Rules**
+
+- **States:** `active`, then either `confirmed` (a verified webhook, decision 4) or `expired`. Both are final.
+- **Time to live:** `RESERVATION_TTL_SECONDS`, default 420 (7 minutes). `expires_at = now + ttl` is written
+  once when the hold is made. Nothing extends or renews it, including a payment in progress.
+- **Boundaries:** a hold is active at `expires_at - 1 ms` and due at exactly `expires_at`. A drop is not open
+  at `opens_at - 1 ms`, is open at `opens_at`, and is closed at exactly `ends_at`.
+- **After the end:** a hold made before `ends_at` keeps its full time to live even if that runs past `ends_at`;
+  new holds on an ended drop are refused.
+- **Size:** one reservation holds 1 to 10 units (`MAX_QUANTITY` in the code and `reservations_quantity_check` in
+  the database). The per-player limit is the real cap; this one only bounds the work and the lock time of a
+  single request. A serial request names at most 10 distinct serials.
+- **Sold out** means nothing can be reserved right now. It goes back to live when holds expire.
+
+**Options for releasing expired holds**
+
+| Option | For | Against |
+|---|---|---|
+| Redis key expiry or keyspace events | Timely | Events can be lost; correctness would depend on Redis (it must not) |
+| A sweeper only | Simple | Stock stays blocked until the next tick, and nothing runs if no instance has the timer on |
+| Lazy release only | No timer | A drop nobody touches keeps stock blocked and the counters stale |
+| Lazy release plus a sweeper, both safe to repeat | Prompt where it matters, and a backstop | Two entry points to keep identical (they share one function) |
+
+**Choice: lazy release plus a sweeper, one function, safe to run repeatedly and in parallel.**
+
+- **Entry points:** before every reserve, the due holds of that offer are released; reading a due reservation
+  releases it; and each api instance runs a sweep every `SWEEP_INTERVAL_MS` (default 5000; 0 turns the timer off).
+- **Exactly once:** each hold is released in its own small transaction. It is picked with
+  `FOR UPDATE SKIP LOCKED`, flipped with `UPDATE ... SET status = 'expired' WHERE id = $1 AND status = 'active'`,
+  and only then are counters and serials given back. Two workers, or a worker and a request, can never take the
+  same hold, and `reserved` never goes below zero (the database would reject it).
+- **Clock:** "due" is decided against the injected clock's `now`, passed in as a parameter. Tests move the clock;
+  nothing waits in real time.
+- **Redis is not involved.** Expiry state is in PostgreSQL only.
+
+**Trade-off accepted.** A due hold that nobody has touched keeps its units out of the counters until the next
+sweep, at most one interval later. The catalog, which does not release holds itself, can therefore show a drop as
+sold out for up to that long after its last hold expired. The first reserve or read on that offer releases it
+immediately. Releasing one hold per transaction means a request that finds hundreds due waits for all of them;
+the code marks this as a shortcut and says to bound it per request if a drop ever ends with thousands of holds.
 
 ## 4. Webhook handling
 

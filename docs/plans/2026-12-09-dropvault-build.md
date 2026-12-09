@@ -190,7 +190,7 @@ The stack is started with `docker compose up -d --build`, and the browser goes t
 - [x] Task 2: Schema, migrations, seed
 - [x] Task 3: Clock, auth, roles, verify hooks
 - [x] Task 4: Catalog API with filters, drop state, static cache
-- [ ] Task 5: Inventory, reservations, limits, expiry
+- [x] Task 5: Inventory, reservations, limits, expiry
 - [ ] Task 6: Payment mock provider
 - [ ] Task 7: Checkout, webhooks, payment state machine, orders, receipts
 - [ ] Task 8: Gifts, claim links, My purchases
@@ -201,7 +201,7 @@ The stack is started with `docker compose up -d --build`, and the browser goes t
 - [ ] Task 13: Web back office
 - [ ] Task 14: Docs and final verification
 
-**Total Tasks:** 14 | **Completed:** 4 | **Remaining:** 10
+**Total Tasks:** 14 | **Completed:** 5 | **Remaining:** 9
 
 ## Implementation Tasks
 
@@ -406,14 +406,16 @@ The stack is started with `docker compose up -d --build`, and the browser goes t
 
 **Definition of Done:**
 
-- [ ] 100 concurrent pooled reserves of 1 on stock 10 give exactly 10 successes, and the counters end at `reserved=10, sold=0`. Run 3× in the test with a fresh offer each time.
-- [ ] 20 concurrent reserves of serial #7 give 1 success. 20 concurrent reserves by one player against limit 2 give at most 2 units held. A gift reserve for a recipient already holding the limit is rejected while the buyer can still reserve for themselves.
-- [ ] A multi-serial request with one taken serial leaves every requested serial and the counters unchanged.
-- [ ] Boundaries with FakeClock: reserve at `opens_at` succeeds, at `opens_at − 1 ms` gives `DROP_NOT_OPEN`, at `ends_at` gives `DROP_ENDED`. A hold is still active at `expires_at − 1 ms` and is released at `expires_at`.
-- [ ] Two sweepers plus a lazy expiry running concurrently over 50 due holds release each exactly once (final `reserved` is correct and never negative).
-- [ ] `GET /reservations/:id` by a session that is not the buyer gets 404 and the body contains no reservation data (no serials, no expiry). The buyer gets 200 with `status`, `expiresAt` and `serverNow`.
-- [ ] A gift to an unknown username, or to the admin account, gets 404 `RECIPIENT_NOT_FOUND`, and no reservation row is created and the offer counters are unchanged.
-- [ ] Verify: `docker compose run --rm --build test npm run test -w apps/api -- test/reservations.int.test.ts`
+- [x] 100 concurrent pooled reserves of 1 on stock 10 give exactly 10 successes, and the counters end at `reserved=10, sold=0`. Run 3× in the test with a fresh offer each time.
+- [x] 20 concurrent reserves of serial #7 give 1 success. 20 concurrent reserves by one player against limit 2 give at most 2 units held. A gift reserve for a recipient already holding the limit is rejected while the buyer can still reserve for themselves.
+- [x] A multi-serial request with one taken serial leaves every requested serial and the counters unchanged.
+- [x] Boundaries with FakeClock: reserve at `opens_at` succeeds, at `opens_at − 1 ms` gives `DROP_NOT_OPEN`, at `ends_at` gives `DROP_ENDED`. A hold is still active at `expires_at − 1 ms` and is released at `expires_at`.
+- [x] Two sweepers plus a lazy expiry running concurrently over 50 due holds release each exactly once (final `reserved` is correct and never negative).
+- [x] `GET /reservations/:id` by a session that is not the buyer gets 404 and the body contains no reservation data (no serials, no expiry). The buyer gets 200 with `status`, `expiresAt` and `serverNow`.
+- [x] A gift to an unknown username, or to the admin account, gets 404 `RECIPIENT_NOT_FOUND`, and no reservation row is created and the offer counters are unchanged.
+- [x] Verify: `docker compose run --rm --build test npm run test -w apps/api -- test/reservations.int.test.ts`
+- Deviations from the Key Decisions: `sell` and `createStock` are not in `InventoryService` yet; they arrive with their first callers (Task 7 and Task 9), so no code sits untested. Lazy expiry also runs when a reservation is read (`GET /reservations/:id`), so the countdown screen sees `expired` and the units back in stock at once. Added one test for the lazy path ("next buyer takes the last unit from a due hold"), because the concurrency test passes even if only the sweeper does the work.
+- Verified by mutation (each removal failed a named test, then the code was restored byte for byte): advisory lock, free-stock condition, `status = 'free'` guard, serial row-count check, exactly-once expiry guard, expiry boundary, opening boundary, end boundary, lazy sweep, buyer ownership, recipient role, limit counted for the recipient.
 
 ### Task 6: Payment mock provider
 

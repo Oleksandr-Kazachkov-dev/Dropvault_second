@@ -41,6 +41,8 @@ offers in every drop state, both stock types); on later starts both steps are sk
 | `VERIFY_MODE` | off in code, `true` in `docker-compose.yml` | Turns on the admin-only `/admin/test/*` hooks the proof tests use (bulk test players, a shared clock offset). Off, those routes return 404 and business time is plain system time. |
 | `COOKIE_SECURE` | off | Adds the `Secure` flag to the session cookie. Set it to `true` when the api sits behind TLS. |
 | `REDIS_URL` | unset in code, set in `docker-compose.yml` | Redis for the catalog cache (static offer fields only, 60 s). Unset or unreachable, the catalog reads PostgreSQL and stays correct. |
+| `RESERVATION_TTL_SECONDS` | `420` | How long a reservation holds stock (7 minutes). Whole seconds, at least 1. Fixed when the hold is made; never extended. |
+| `SWEEP_INTERVAL_MS` | `5000` | How often each api instance releases due holds. `0` turns the timer off; due holds are still released when a reserve or a read touches them. |
 
 ## Test logins
 
