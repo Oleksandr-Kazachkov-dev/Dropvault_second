@@ -84,3 +84,15 @@ Answer at the verification gate after the seed was changed (the question offered
 | Question | Answer |
 |---|---|
 | The seed now loads its history through InventoryService and everything is re-verified. What now? | `Approve (Recommended)` |
+
+Message after the approval, asking for an audit of the finished build (free text, quoted exactly):
+
+~~~~
+Test against requirements
+~~~~
+
+Message after the audit report, which listed two findings and asked whether to fix them (free text, quoted exactly):
+
+~~~~
+Fix the findings
+~~~~

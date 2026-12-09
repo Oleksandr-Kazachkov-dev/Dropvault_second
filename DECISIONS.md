@@ -561,8 +561,8 @@ Not done: none of this is built or load tested; decisions 2 and 6 name where the
   clock, all-or-nothing holds, webhook-only confirmation, idempotent and ordered webhooks, late payment, one
   transaction, one lock order, safe repeated expiry), and the rules for testing, git and reporting. One of them
   drives the case below: *a test that guards a lock or a condition must be seen to fail without it*.
-- A written plan, `docs/plans/2026-12-09-dropvault-build.md`: 15 tasks (the last one fixes what the adversarial
-  review found, below), each with files, decisions and a definition of done. The plan file is the source of truth: it is re-read after every context reset and ticked
+- A written plan, `docs/plans/2026-12-09-dropvault-build.md`: 16 tasks (task 15 fixes what the adversarial
+  review found, below, and task 16 the seed shortcut that verification surfaced), each with files, decisions and a definition of done. The plan file is the source of truth: it is re-read after every context reset and ticked
   after every task. The open design questions were put to the owner first (listed in `AI_LOG.md`), and the owner
   approved the plan before any code.
 - One commit per task, never squashed. The repository's own verify skill
@@ -576,7 +576,11 @@ Not done: none of this is built or load tested; decisions 2 and 6 name where the
 - *Human:* the owner answered the questions recorded in `AI_LOG.md` (how to build, the architecture, which email
   goes in the commits, how to split the work, the UI library, how a gift link is delivered and who may open it,
   what "sold out" means, how long a hold made before the end lives, whether verify mode is on by default),
-  approved the first plan and then the 14-task plan, and sent one further message ("countinue"). No
+  approved the first plan and then the 14-task plan, and sent one further message ("countinue"). At the
+  verification gates the owner then chose an adversarial review ("Start adversial review"), sent "fix the
+  findings", chose "Fix the seed deviation" and approved; afterwards the owner asked for the build to be tested
+  against the brief ("Test against requirements") and sent "Fix the findings" for the two it reported. These are
+  directions to Claude, all word for word in `AI_LOG.md`. No
   line-by-line human code review is recorded in this repository so far.
 - *Automated:* after each backend task, every guard (a lock, a condition, a boundary, a signature check) was
   removed on purpose, a named test had to fail, and the code was restored byte for byte (the plan notes list them

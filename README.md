@@ -9,7 +9,7 @@ provider (`apps/payment-mock`), Mailpit as the local mail catcher.
 
 Read next: `DECISIONS.md` (the seven decisions, the written KPIs, the scale write-up, the AI workflow),
 `AI_LOG.md` (the owner's prompts, word for word), `CLAUDE.md` (how Claude was directed) and
-`docs/plans/2026-12-09-dropvault-build.md` (the 14-task plan with the evidence for each task).
+`docs/plans/2026-12-09-dropvault-build.md` (the 16-task plan with the evidence for each task).
 
 ## Run
 
@@ -179,7 +179,7 @@ Each run leaves `[proof]` drops and players named `pf1-...`, `pf2a-...`, `pf2b-.
 In Claude Code the same run is the project skill `verify-dropvault` (`.claude/skills/verify-dropvault/SKILL.md`),
 which runs the command above and reports the table without editing anything.
 
-Last full run on the final code: lint, typecheck and build clean; the api suite 71 tests in 10 files and the
+Last full run on the final code: lint, typecheck and build clean; the api suite 78 tests in 11 files and the
 payment-mock suite 8 tests, all passing; the proof suite three times in a row, all four proofs each time.
 The web screens have no unit tests: they were checked in real Chrome with scripts (not kept in this repository)
 that compare what the page shows with the api, the mail catcher and a QR decoder.

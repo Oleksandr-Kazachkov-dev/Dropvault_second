@@ -370,6 +370,12 @@ describe('reservations and inventory', () => {
       // Beyond the database's 32-bit integer: a client mistake, not a server error.
       ['serial beyond 32 bits', numbered, { serials: [3_000_000_000] }],
       ['serial in exponent form', numbered, { serials: [1e21] }],
+      // JSON null is not "absent": it must be refused here, not reach the service and fail as a 500.
+      ['null quantity on pooled stock', pooled, { quantity: null }],
+      ['null quantity on numbered stock', numbered, { quantity: null }],
+      ['null serials on numbered stock', numbered, { serials: null }],
+      ['null serials beside a quantity', numbered, { quantity: 1, serials: null }],
+      ['null recipient', pooled, { quantity: 1, recipient: null }],
     ];
     for (const [label, offerId, body] of invalid) {
       const reply = await reserve(player?.token, offerId, body);
