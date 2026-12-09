@@ -1,6 +1,8 @@
 import { pathToFileURL } from 'node:url';
 import type { Pool } from 'pg';
-import { systemNow } from '../clock/system-time.js';
+import { CatalogCache } from '../catalog/catalog-cache.js';
+import { ClockService } from '../clock/clock.service.js';
+import { loadAppConfig } from '../config/app-config.js';
 import { createPool, loadDbConfig } from './pool.js';
 import { DEMO_DROP_A, DEMO_DROP_B } from './seed.js';
 
@@ -31,12 +33,18 @@ export async function retimeDemoDrops(pool: Pool, now: Date): Promise<number> {
 
 // Run directly: `docker compose exec api node dist/db/demo-drops.js`.
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const config = loadAppConfig(process.env);
   const pool = createPool(loadDbConfig(process.env));
+  const cache = new CatalogCache(config);
   try {
-    // SHORTCUT: uses system time, so it ignores the VERIFY_MODE clock offset. Switch to ClockService.now() once the clock module lands (Task 3).
-    const moved = await retimeDemoDrops(pool, systemNow());
+    const now = await new ClockService(pool, config).now();
+    const moved = await retimeDemoDrops(pool, now);
+    // The catalog caches opening times, so tell it they changed.
+    await cache.ready();
+    await cache.bumpVersion();
     console.log(`demo drops: re-timed ${moved} offers (open in 5 and 20 minutes)`);
   } finally {
+    cache.onModuleDestroy();
     await pool.end();
   }
 }

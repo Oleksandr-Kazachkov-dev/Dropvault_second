@@ -189,7 +189,7 @@ The stack is started with `docker compose up -d --build`, and the browser goes t
 - [x] Task 1: Repo foundation and dev stack
 - [x] Task 2: Schema, migrations, seed
 - [x] Task 3: Clock, auth, roles, verify hooks
-- [ ] Task 4: Catalog API with filters, drop state, static cache
+- [x] Task 4: Catalog API with filters, drop state, static cache
 - [ ] Task 5: Inventory, reservations, limits, expiry
 - [ ] Task 6: Payment mock provider
 - [ ] Task 7: Checkout, webhooks, payment state machine, orders, receipts
@@ -201,7 +201,7 @@ The stack is started with `docker compose up -d --build`, and the browser goes t
 - [ ] Task 13: Web back office
 - [ ] Task 14: Docs and final verification
 
-**Total Tasks:** 14 | **Completed:** 3 | **Remaining:** 11
+**Total Tasks:** 14 | **Completed:** 4 | **Remaining:** 10
 
 ## Implementation Tasks
 
@@ -355,11 +355,12 @@ The stack is started with `docker compose up -d --build`, and the browser goes t
 
 **Definition of Done:**
 
-- [ ] Each filter alone and all combined return exactly the matching seeded offers (test asserts IDs against a direct SQL query).
-- [ ] State boundaries: at `now = opens_at` the state is `live`. At `now = opens_at − 1 ms` it is `upcoming`. At `now = ends_at` it is `ended`.
-- [ ] With the cache warm, reserving units in SQL directly and then calling `GET /offers` shows the new `available` and `state` immediately.
-- [ ] With Redis unreachable (the test builds the cache with `REDIS_URL` pointing at a closed port), `GET /offers` still returns 200 with correct results.
-- [ ] Verify: `docker compose run --rm --build test npm run test -w apps/api -- test/catalog.int.test.ts test/drop-state.test.ts`
+- [x] Each filter alone and all combined return exactly the matching seeded offers (test asserts IDs against a direct SQL query).
+- [x] State boundaries: at `now = opens_at` the state is `live`. At `now = opens_at − 1 ms` it is `upcoming`. At `now = ends_at` it is `ended`.
+- [x] With the cache warm, reserving units in SQL directly and then calling `GET /offers` shows the new `available` and `state` immediately.
+- [x] With Redis unreachable (the test builds the cache with `REDIS_URL` pointing at a closed port), `GET /offers` still returns 200 with correct results.
+- [x] Verify: `docker compose run --rm --build test npm run test -w apps/api -- test/catalog.int.test.ts test/drop-state.test.ts`
+- Deviation from the Key Decisions: `stock` is read live with the counters instead of being cached, because it is an admin-editable counter. The cache holds the other static fields only.
 
 ### Task 5: Inventory, reservations, limits, expiry
 

@@ -9,6 +9,8 @@ export interface AppConfig {
   sessionTtlMs: number;
   /** Set the Secure flag on the session cookie. Needs TLS in front of the api, so it is off for local http. */
   cookieSecure: boolean;
+  /** Redis for the catalog cache. Without it the cache is off and every read goes to PostgreSQL. */
+  redisUrl: string | undefined;
 }
 
 /** Read settings from the environment. Anything not explicitly enabled stays off. */
@@ -17,6 +19,7 @@ export function loadAppConfig(env: NodeJS.ProcessEnv): AppConfig {
     verifyMode: env.VERIFY_MODE === 'true',
     sessionTtlMs: 12 * 60 * 60 * 1000,
     cookieSecure: env.COOKIE_SECURE === 'true',
+    redisUrl: env.REDIS_URL || undefined,
   };
 }
 

@@ -58,7 +58,41 @@ Not written yet (Task 7).
 
 ## 6. Caching
 
-Not written yet (Task 4).
+**Question.** What is cached, where, with what TTL and invalidation, and what must never be cached while
+a drop is live?
+
+**Options considered**
+
+| Option | For | Against |
+|---|---|---|
+| No cache, PostgreSQL only | Nothing can be stale | Every catalog filter and text search hits the database during a drop |
+| Cache the whole catalog response, counters included, with a short TTL | Fewest database reads | A buyer can be shown "12 left" or "live" for seconds after the last unit went; the UI then lies |
+| Keep live counters in Redis, updated on every reserve and release | Fast availability reads | A second copy of stock that can drift or be lost; correctness would start to depend on Redis |
+| Cache static rows only, read counters live from PostgreSQL | Search and filter work is cached; nothing that decides "can I buy" is | Every list request still makes one small indexed read for the counters |
+
+**Choice: cache static rows only; counters and state are always live.**
+
+- **Cached (Redis):** for one combination of filters, the matching offers' static fields: id, name, game,
+  category, price, stock type, opening and end time. Key `catalog:v{version}:{sha1(normalized filters)}`,
+  TTL 60 s. Games, search text, category, price range and opening-time range are part of the key; drop state
+  and paging are not, because they are applied after the counters are known.
+- **Never cached:** `stock`, `reserved`, `sold`, `available`, the per-player limit, the drop state, the state
+  of any serial, and anything about a user. The list request reads these for the matching ids with one
+  `id = ANY(...)` query and computes the state from the injected clock on every request, so a hold or a sale
+  shows up in the next response. Reservation and payment code never reads this cache.
+- **Invalidation:** `catalog:version` is incremented when something that changes a static field is written
+  (the demo-drops script does it; the back office does it when it creates or edits a drop). Old keys are never
+  deleted; they stop being read and expire after 60 s. A static field edited directly in the database without a
+  version bump is stale for at most 60 s.
+- **Redis down, slow or empty:** every cache call has a 200 ms limit and no offline queue, so a failure is
+  immediate. The request falls back to PostgreSQL, logs one warning per 30 s, and still returns correct data.
+  Overselling is prevented by the database constraints (decision 1), so a cache problem can only cost speed.
+- **Not covered by this cache:** `GET /offers/:id` and the serial window read PostgreSQL directly.
+
+**Trade-off accepted.** The counter read stays on PostgreSQL for every catalog request. That is a cheap
+primary-key lookup and it is the price of never showing stale availability. At the scale of the write-up
+below it is one of the first things that gets hot, and the answer there is a read replica or a short-lived,
+clearly labelled hint, never a cache that the reserve path trusts.
 
 ## 7. Data stores and the consistency guarantees relied on
 
