@@ -1,0 +1,15 @@
+node_modules/
+dist/
+build/
+coverage/
+.vite/
+*.log
+.DS_Store
+
+# Secrets are generated at runtime into a docker volume, never committed.
+.env
+.env.*
+!.env.example
+
+# Local /spec workflow state.
+docs/plans/.annotations/

@@ -1,0 +1,56 @@
+# AI log
+
+The prompts given to Claude Code, word for word and in order. Where Claude asked a
+multiple-choice question, the question is shortened and the chosen answer is quoted
+exactly.
+
+## 1. Task and CLAUDE.md
+
+~~~~
+Зараз потрібно зробити ще один проект онови нинішній claude.md який в цьрму файлі і зроби цю задачу file:///Users/oleksandrkazackov/Downloads/AC11_TeamLeader_DropVault_Candidate_Brief.pdf
+~~~~
+
+## 2. Answers to Claude's questions
+
+| Question | Answer |
+|---|---|
+| How should the project be built? | `Я відкрию новий сеанс у Project 2 і запущу /spec` |
+| Reuse code from the earlier project? | `Новий код, ті самі ідеї (Recommended)` |
+| Which architecture for the seven decisions? | `NestJS + PostgreSQL + Redis` |
+| Which email in the commits? | `GitHub noreply (адресу впишіть в Other)` |
+
+## 3. Commit email and cleaning the earlier GitHub
+
+~~~~
+Почекай потрібно цей проект повністю на пошту sashacazachcov91@gmail.com не sashadev потрібно в минулому гітхабі все це почистити
+~~~~
+
+## 4. Starting the project, plan approval
+
+~~~~
+Давай тепер 2 проект
+~~~~
+
+| Question | Answer |
+|---|---|
+| Approve the plan in docs/plans/plan.md? | `Затвердити, але будувати в новому сеансі через /spec` |
+| Start work with swap at 97%? | `Зупинити демо Lite і починати (Recommended)` |
+
+## 5. Build session (/spec in Project 2)
+
+~~~~
+/spec file:///Users/oleksandrkazackov/Downloads/AC11_TeamLeader_DropVault_Candidate_Brief.pdf
+~~~~
+
+Answers to Claude's planning questions (questions shortened, answers quoted exactly):
+
+| Question | Answer |
+|---|---|
+| The approved plan has 15 tasks, one /spec fits about 12. How to split the work? | `Один план, ~14 задач` |
+| Which base UI library for the own component layer? | `MUI + тема` |
+| How to deliver the gift claim link to the recipient? | `Mailpit, локальна пошта (Recommended)` |
+| Who can open the one-time gift link? | `Лише отримувач після входу (Recommended)` |
+| When is a drop "sold out"? | `Коли зараз нічого зарезервувати (Recommended)` |
+| What happens to a hold made before the drop end (ends_at)? | `Живе свій повний TTL (Recommended)` |
+| Turn VERIFY_MODE on in docker compose by default? | `Так, у compose за замовчуванням (Recommended)` |
+| Approve docs/plans/2026-12-09-dropvault-build.md (14 tasks) and start implementing? | `Так, починаємо реалізацію` |

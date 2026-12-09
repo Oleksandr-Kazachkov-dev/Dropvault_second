@@ -1,0 +1,743 @@
+# DropVault Build Implementation Plan
+
+Created: 2026-12-09
+Author: sashacazachcov91@gmail.com
+Agent: Claude Code
+Status: PENDING
+Approved: Yes
+Iterations: 0
+Worktree: No
+Type: Feature
+
+## Summary
+
+**Goal:** From an empty repo, ship DropVault as the AC11 brief describes. It is a limited-drop store with pooled and numbered stock and short reservations. A purchase is confirmed only by a signed webhook from the payment mock. Players can send gifts with a one-time claim link. A role-protected back office manages drops. The project also includes the four proof tests, a verify skill, `README.md` and `DECISIONS.md`. A clean machine reaches a running system with `docker compose up -d --build`.
+
+## Out of Scope
+
+- Everything in brief section 5 (optional): player live-stock push or polling beyond refetch-after-mutation, stock meter, manual refund, waiting room, back-office extras (pause, add stock, charts, CSV, fraud flags), player extras. The "own back-office capability" is **described** in `DECISIONS.md` (pause or resume a live drop), not built.
+- Brief section 7: real payment provider, real email, cloud deployment, mobile, multi-currency (USD only), multi-language.
+- Editing a drop after creation. The back office creates drops, and the per-player limit is set at creation.
+- Retrying payment on the same reservation after a `failed` event. The hold stays until it expires (decision 4).
+- Rate limiting, bot protection and deeper input validation are **written** in `DECISIONS.md` as pre-production work, not built.
+
+## Approach
+
+**Chosen:** the owner-approved design in `docs/plans/plan.md`:
+- **Backend:** a NestJS modular monolith on PostgreSQL through `pg` with raw parameterized SQL. Stock guards are atomic conditional `UPDATE`s plus `CHECK` constraints, and the per-recipient limit uses a transaction-level advisory lock.
+- **Redis:** caches static catalog rows only.
+- **Payment mock:** a separate `node:http` service.
+- **Web:** React + MUI with its own theme and component layer, served by nginx.
+- **Runtime:** everything runs in docker compose, including the test runners.
+
+**Why:**
+- **Gives:** every oversell and double-sell guard is a single SQL statement backed by a DB constraint, so correctness does not depend on Redis, the frontend or one API instance.
+- **Costs:** all reservers on one pooled drop serialize on that offer's row. That is fine at 500 requests, and it is named as the first scale bottleneck in the scale write-up.
+
+## Context for Implementer
+
+- **Read first:** the project `CLAUDE.md`. Its 12 invariants are the acceptance bar for every task.
+- **Cross-task rules:**
+  - **Inventory module:** `apps/api/src/inventory/inventory.service.ts` is the only code that writes stock counters or unit status.
+  - **Clock:** business time comes only from `ClockService.now()`. It is passed into SQL as a parameter, with no SQL `now()`.
+  - **Read `now` once per request, before opening the transaction**, and pass it in. In VERIFY_MODE, `now()` reads a DB row. Calling it inside an open transaction would need a second pool connection per request, and 20 open transactions waiting for a 21st connection is pool starvation.
+  - **Network calls:** no provider or mail network call runs inside a DB transaction.
+- **Lock order**, the same everywhere and written in decision 2:
+  1. `webhook_events` insert
+  2. advisory lock (recipient, offer)
+  3. `reservations`
+  4. `offers`
+  5. `units`
+  6. `payments`
+  7. `orders` / `receipts` / `gifts`
+- **Commits:** each task ends with exactly one commit. Before it, check `git config user.email` is `sashacazachcov91@gmail.com` and append the owner's new prompts word for word to `AI_LOG.md`. Never push.
+- **DECISIONS.md:** a task that makes a statement in it true or false updates it in the same commit.
+
+## Runtime Environment
+
+- **Start:** `docker compose up -d --build`. The api container migrates and seeds on start.
+- **Ports:** all bound to 127.0.0.1. Never use 3000, 3001, 3002 or 8000.
+
+  | Service | Port |
+  |---|---|
+  | web | 8180 |
+  | api | 4200 |
+  | payment mock | 4300 |
+  | Postgres | 55433 |
+  | Redis | 56379 |
+  | Mailpit UI | 58025 |
+
+- **Health:**
+  - `curl -fsS http://127.0.0.1:4200/health`
+  - `curl -fsS http://127.0.0.1:4300/health`
+  - `curl -fsS http://127.0.0.1:8180/`
+- **Tests:**
+  - API suite against a separate `dropvault_test` database: `docker compose run --rm --build test`
+  - Four proof tests against the running stack: `docker compose run --rm --build proof`
+- **Restart one service:** `docker compose up -d --build api` (or `web`, `payment-mock`).
+
+## Assumptions
+
+- **Player ID for gifts:** the recipient "player ID" is the player's username (seeded `player1`…`player6`). Every page shows it as "Your player ID". Tasks 8 and 12 depend on this.
+- **Demo drops:** "≥2 drops opening during the demo" means two demo drops seeded relative to seed time (+5 min, +20 min). `demo-drops` re-times them to now on demand. Task 2 depends on this.
+- **Proof-test drops:** proof tests create their own drops under seeded game 1, named `[proof] …`, ending 15 min after creation. They are visible in the catalog, and the README notes it. Task 10 depends on this.
+
+## Risks and Mitigations
+
+| Risk | Likelihood | Impact | Mitigation |
+|---|---|---|---|
+| 500 parallel requests exhaust Postgres connections | Medium | Proof test 1 flakes | API `pg` pool `max: 20`, Postgres default `max_connections` 100, pool sizing written in decision 7. Proof suite run 3× green (Task 10). |
+| Deadlock from inconsistent lock order | Medium | 500s under load | One lock order (Context above). The sweeper expires one reservation per transaction. Integration tests run reserve, expiry and webhook concurrently (Tasks 5, 7). |
+| The global test-clock offset disturbs the demo | Medium | Countdowns jump | Offset only in VERIFY_MODE and admin-only. Proof test 4 resets it to 0 in `afterAll`. |
+| Host swap was 97% used and the Docker VM has 4 GB at planning time | High | Slow or flaky 500-request proof, OOM-killed containers | Before every heavy step (full stack up, proof runs) check `memory_pressure`, swap and `docker stats --no-stream`. Run test batches sequentially, one workspace at a time, with a worker cap of 2. Stop only stacks started in this session (`docker compose down` for the `dropvault-ac11` project). Report free % and swap before and after. A timeout is rerun alone before it counts as a failure. |
+| No real "Claude was wrong" case occurs during the build, but the brief requires one in `DECISIONS.md` | Medium | Mandatory deliverable missing or invented | Task 14 searches the real record for a genuine correction: commit messages, `AI_LOG.md`, reverted approaches, a failed first draft of a lock order or SQL guard, a proof test that failed during Task 10's negative check, spec-review findings that changed the plan (for example the Task 7 amount-mismatch and hold-past-end gaps). It cites the one it finds. If none is found, `DECISIONS.md` says so plainly. Nothing is invented. |
+| MUI X Pro components used by accident | Low | Licence warning or watermark | Only `@mui/x-date-pickers` (MIT). ESLint `no-restricted-imports` bans `@mui/x-date-pickers-pro` (Task 11). |
+| Docs drift from code | Medium | Contradicted in live session | Each decision is written in the task that implements it. Task 14 re-checks every `DECISIONS.md` claim against the code. |
+
+## E2E Test Scenarios
+
+The stack is started with `docker compose up -d --build`, and the browser goes to `http://127.0.0.1:8180`. Logins (README): `player1`…`player6` and `admin`, with the passwords listed in the README.
+
+### TS-001: Catalog filters with the date-time range control
+**Priority:** Critical
+**Preconditions:** Logged in as player1.
+**Mapped Tasks:** Task 4, Task 11
+
+| Step | Action | Expected Result |
+|------|--------|-----------------|
+| 1 | Open `/` | Offer cards appear with game, category, price, state badge and remaining stock. Upcoming cards show a countdown. |
+| 2 | Type part of an offer name in search | The list narrows to matching names. The URL query has `q=`. |
+| 3 | Select two games in the game multi-select and category "Skin" | Only skins from those two games are shown. |
+| 4 | Open the opening-time control. Pick a start day and end day in one calendar, then pick the from-time and to-time in the same popover. Apply. | The field shows `<date time> → <date time>`, and only offers opening inside the range remain. |
+| 5 | Set state = "Upcoming" and a price range | The result honors all filters together. |
+| 6 | Click "Clear filters" | The full list returns, and the URL query is empty. |
+
+### TS-002: Pooled purchase confirmed by webhook, receipt QR
+**Priority:** Critical
+**Preconditions:** Logged in as player1. A live pooled drop with available stock.
+**Mapped Tasks:** Task 5, Task 6, Task 7, Task 8, Task 12
+
+| Step | Action | Expected Result |
+|------|--------|-----------------|
+| 1 | Open the live pooled offer and reserve quantity 2 | The reservation panel shows a 7:00 countdown. Available stock drops by 2. |
+| 2 | Click "Pay" | The browser lands on the payment-mock pay page (127.0.0.1:4300). |
+| 3 | Click "Succeed" | The browser returns to `/checkout/return`, which shows "Waiting for payment confirmation", then "Confirmed". |
+| 4 | Open "My purchases" | A row shows the offer, quantity 2, time and status Confirmed. |
+| 5 | Open its receipt | A dialog shows the receipt ID and a QR code. A phone or decoder reading the QR gives the same receipt ID. |
+
+### TS-003: Numbered stock with the keyboard serial picker
+**Priority:** High
+**Preconditions:** player1 in window A, player2 in window B (separate browser context). A live numbered drop.
+**Mapped Tasks:** Task 5, Task 12
+
+| Step | Action | Expected Result |
+|------|--------|-----------------|
+| 1 | A: open the numbered offer, Tab into the serial grid, move with arrow keys, press Space on two free serials | Both cells are marked selected. The legend shows free, reserved by others, reserved by me and sold. |
+| 2 | A: reserve | Those cells show "reserved by me", and a countdown appears. |
+| 3 | B: open the same offer | Those serials show "reserved by others" and cannot be selected. |
+| 4 | B: choose "Any available" with quantity 1 and reserve | B gets a free serial that is neither of A's. |
+
+### TS-004: Upcoming drop cannot be reserved before it opens
+**Priority:** High
+**Preconditions:** Logged in as player1. A drop opening within a few minutes (demo drop A).
+**Mapped Tasks:** Task 4, Task 5, Task 12
+
+| Step | Action | Expected Result |
+|------|--------|-----------------|
+| 1 | Open the upcoming offer | A countdown to opening is shown, and the Reserve button is disabled. |
+| 2 | In DevTools, `fetch('/api/reservations', {method:'POST', …})` for this offer | The response is 409 with code `DROP_NOT_OPEN`. Stock is unchanged. |
+| 3 | Wait for the countdown to reach 0 | The page refetches and the state becomes Live. Reserve is enabled. |
+
+### TS-005: Failed and slow payments
+**Priority:** High
+**Preconditions:** Logged in as player1 with two active reservations (two live offers).
+**Mapped Tasks:** Task 6, Task 7, Task 12
+
+| Step | Action | Expected Result |
+|------|--------|-----------------|
+| 1 | Pay reservation 1 and click "Fail" | The return page shows "Payment failed". No new row appears in My purchases. The units stay held until expiry. |
+| 2 | Pay reservation 2 and click "Slow" | The return page shows "Waiting for payment confirmation" for about 15 s, then "Confirmed". |
+
+### TS-006: Gift with a one-time claim link
+**Priority:** Critical
+**Preconditions:** player1 logged in. Mailpit at 127.0.0.1:58025.
+**Mapped Tasks:** Task 8, Task 12
+
+| Step | Action | Expected Result |
+|------|--------|-----------------|
+| 1 | player1 reserves a live offer with "Gift to player ID" = `player2` and pays "Succeed" | The return page shows "Confirmed". |
+| 2 | Open Mailpit | An email to player2 contains a `/claim/<token>` link. |
+| 3 | Log in as player3 and open the link | The page shows "Gift not found". |
+| 4 | Log in as player2 and open the link | The page shows the gift (offer, quantity, from player1) and the receipt QR. |
+| 5 | Open the link again as player2 | The page shows "This link was already used". |
+| 6 | player2 opens My purchases | The gift is listed as "Gift from player1". |
+
+### TS-007: Back office, role protection and live stock
+**Priority:** Critical
+**Preconditions:** Windows A (admin) and B (player1).
+**Mapped Tasks:** Task 3, Task 9, Task 13
+
+| Step | Action | Expected Result |
+|------|--------|-----------------|
+| 1 | B: navigate to `/admin` | The page shows "No access". `fetch('/api/admin/drops')` returns 403. |
+| 2 | A: create a drop with pooled stock 20, price, opening now+1 min, end now+1 h and limit 2 | The drop appears in the list as Upcoming with available 20. |
+| 3 | After it opens, B reserves 2 units of it | Within about 2 s, A's live stock view shows available 18, reserved 2, sold 0, without a manual reload. |
+| 4 | B pays "Succeed". A opens "Orders & payments". | The row shows player1, quantity 2, time, status Succeeded and the webhook history (event ID, type, delivery count, outcome). |
+
+## Progress Tracking
+
+- [ ] Task 1: Repo foundation and dev stack
+- [ ] Task 2: Schema, migrations, seed
+- [ ] Task 3: Clock, auth, roles, verify hooks
+- [ ] Task 4: Catalog API with filters, drop state, static cache
+- [ ] Task 5: Inventory, reservations, limits, expiry
+- [ ] Task 6: Payment mock provider
+- [ ] Task 7: Checkout, webhooks, payment state machine, orders, receipts
+- [ ] Task 8: Gifts, claim links, My purchases
+- [ ] Task 9: Back-office API
+- [ ] Task 10: Four proof tests and the verify skill
+- [ ] Task 11: Web theme, component layer, shell, login, catalog
+- [ ] Task 12: Web player flows
+- [ ] Task 13: Web back office
+- [ ] Task 14: Docs and final verification
+
+**Total Tasks:** 14 | **Completed:** 0 | **Remaining:** 14
+
+## Implementation Tasks
+
+### Task 1: Repo foundation and dev stack
+
+**Objective:**
+- The first commit holds `CLAUDE.md`, `AI_LOG.md` (with this session's prompt and answers appended), the plan files and `.gitignore`.
+- The same task builds the npm-workspace skeleton (api, payment-mock, web, proof) with TypeScript, ESLint and Vitest. Each app answers `/health`.
+- docker compose brings up all services with generated secrets and the `test` and `proof` runner profiles.
+
+**Files:**
+
+- Create: `.gitignore`, `.dockerignore`, `package.json` (workspaces `apps/*`, `proof`), `tsconfig.base.json`, `eslint.config.mjs`
+- Create: `apps/api/package.json`, `apps/api/tsconfig.json`, `apps/api/.swcrc`, `apps/api/vitest.config.ts`, `apps/api/src/main.ts`, `apps/api/src/app.module.ts`, `apps/api/src/health.controller.ts`, `apps/api/Dockerfile`
+- Create: `apps/payment-mock/package.json`, `apps/payment-mock/tsconfig.json`, `apps/payment-mock/src/main.ts`, `apps/payment-mock/Dockerfile`
+- Create: `apps/web/package.json`, `apps/web/tsconfig.json`, `apps/web/vite.config.ts`, `apps/web/index.html`, `apps/web/src/main.tsx`, `apps/web/nginx.conf`, `apps/web/Dockerfile`
+- Create: `proof/package.json`, `proof/vitest.config.ts`, `docker/tools.Dockerfile`, `docker-compose.yml`, `README.md` (skeleton: what it is, run, ports)
+- Modify: `AI_LOG.md` (append section "5. Build session (/spec)": the prompt `/spec file:///…AC11_TeamLeader_DropVault_Candidate_Brief.pdf` word for word, plus a table of the seven answers quoted exactly)
+- Test: `apps/api/test/health.test.ts`
+
+**Key Decisions / Notes:**
+
+- **First commit:** `git add CLAUDE.md AI_LOG.md docs/plans .gitignore` and commit them as the first commit (`docs: CLAUDE.md, AI log, plans`). The scaffold then goes into this task's second commit. This is the one allowed exception to one-commit-per-task, so the history starts with the AI setup. `.gitignore` covers `node_modules`, `dist`, `.env*`, `.DS_Store`, `docs/plans/.annotations/`, `coverage`.
+- **Secrets:** a `secrets-init` service (`node:22-alpine`) writes random `db_password` and `webhook_secret` into named volume `dv-secrets` once (`[ -f … ] || node -e "…randomBytes(32)…"`).
+  - Postgres uses `POSTGRES_PASSWORD_FILE`.
+  - api and payment-mock read the files at start from `*_FILE` env vars.
+  - Nothing secret is committed.
+- **Compose services:** `db` (postgres:16-alpine), `redis` (redis:7-alpine), `mailpit` (axllent/mailpit, SMTP 1025 internal only, UI → 127.0.0.1:58025), `api`, `payment-mock`, `web` (nginx serving the Vite build, proxying `/api/` → `api:4200/` with the prefix stripped, and falling back to `index.html` for SPA routes such as `/claim/<token>`). Healthchecks plus `depends_on: condition: service_healthy`. `VERIFY_MODE=true` is set on the api in compose (owner decision). The code default is off.
+- **Test runners:** `test` and `proof` services sit under profile `tools` and are built from `docker/tools.Dockerfile` (`npm ci` for all workspaces). A service named on the command line starts even under a profile, so `docker compose run --rm --build test` works without `--profile`.
+  - `test` mounts `dv-secrets` read-only, reaches `db` and `redis` on the compose network, and uses database `dropvault_test`. Its global setup creates that database if missing, runs migrations and truncates tables per file.
+  - Tests never need host Node or host-readable secrets.
+  - Do not bind-mount `apps/`: host `node_modules` (macOS swc binaries) would shadow the container's.
+- **Vitest for NestJS:** needs `unplugin-swc` + `@swc/core`, and `.swcrc` with `legacyDecorator` and `decoratorMetadata` true (NestJS SWC recipe). Without it, DI by type breaks under Vitest. Build the API with `tsc`.
+
+**Definition of Done:**
+
+- [ ] `git log --format='%ae %s'` shows the docs commit first, with author `sashacazachcov91@gmail.com`.
+- [ ] `docker compose up -d --build` leaves all services healthy (`docker compose ps`). `curl -fsS 127.0.0.1:4200/health` and `curl -fsS 127.0.0.1:4300/health` return `{"status":"ok"}`, and `curl -fsS 127.0.0.1:8180/` returns the web HTML.
+- [ ] `grep -rniE 'password|secret' docker-compose.yml` shows only `_FILE` paths and no literal values.
+- [ ] Verify: `npm ci && npm run lint && npm run typecheck && docker compose run --rm --build test`
+
+### Task 2: Schema, migrations, seed
+
+**Objective:**
+- Create the full PostgreSQL schema through ordered SQL migrations with the constraints that enforce the stock invariants.
+- Seed 3 games, about 150 offers (pooled and numbered, all four categories, every drop state), 6 players and 1 admin, plus two demo drops opening 5 and 20 minutes after seeding.
+- Write decisions 1 (inventory model) and 7 (data stores) in `DECISIONS.md`.
+
+**Files:**
+
+- Create: `apps/api/src/db/migrations/001_schema.sql`, `apps/api/src/db/migrate.ts`, `apps/api/src/db/seed.ts`, `apps/api/src/db/demo-drops.ts`, `apps/api/src/db/pool.ts`, `apps/api/docker-entrypoint.sh`
+- Create: `DECISIONS.md` (decisions 1 and 7, with headings for the rest)
+- Test: `apps/api/test/schema.int.test.ts`, `apps/api/test/support/test-db.ts`
+
+**Key Decisions / Notes:**
+
+- **Tables:** `users` (id uuid, username unique lower-case, password_hash, role `player|admin`), `games`, `offers`, `units`, `reservations`, `payments`, `webhook_events`, `orders`, `receipts`, `gifts`, `sessions`, `app_settings`, `schema_migrations`.
+- **`offers` columns:** game_id, name, category (`currency_pack|skin|bundle|battle_pass`), price_cents, stock_type (`pooled|numbered`), stock, reserved, sold, per_player_limit, opens_at, ends_at.
+- **`offers` constraints:**
+  - `CHECK (reserved >= 0 AND sold >= 0 AND sold + reserved <= stock)`
+  - `CHECK (ends_at > opens_at)`
+  - `CHECK (per_player_limit >= 1)`
+  - `CHECK (price_cents > 0)`
+- **`units`:** unique `(offer_id, serial)`, status `free|reserved|sold`, `CHECK ((status = 'free') = (reservation_id IS NULL))`.
+- **`reservations`:** buyer_id, recipient_id, offer_id, quantity `CHECK (quantity BETWEEN 1 AND 10)`, status `active|confirmed|expired`, expires_at, created_at.
+- **Payments, orders, gifts:**
+  - `payments`: id uuid, `reservation_id UNIQUE`, buyer_id, amount_cents, currency `CHECK (currency = 'USD')`, status `pending|succeeded|failed|refund_required`, created_at, updated_at.
+  - `webhook_events`: `event_id text PRIMARY KEY`, payment_id, type, payload jsonb, delivery_count int default 1, outcome, first_received_at, last_received_at.
+  - `orders`: id uuid, `payment_id UNIQUE`, `reservation_id UNIQUE`, buyer_id, recipient_id, offer_id, quantity, created_at.
+  - `receipts`: `id text PRIMARY KEY` (22-char base64url of 16 random bytes), `order_id UNIQUE`.
+  - `gifts`: `token_hash UNIQUE`, `order_id UNIQUE`, recipient_id, expires_at, claimed_at.
+  - `sessions`: `token_hash PRIMARY KEY`, user_id, expires_at.
+  - `app_settings`: key, value.
+- **Migration runner:** applies files in name order inside a transaction holding `pg_advisory_xact_lock(<constant>)`, so two api replicas cannot race. Seed is idempotent (skips if `games` has rows). Passwords are hashed with Node `crypto.scrypt` (no bcrypt dependency). Seed passwords are test logins and go in the README.
+- **Seed shape:** about 150 offers spread over all states relative to the seed's `ClockService`-style now. Numbered offers have ≤300 serials. `demo-drops.ts` re-times "Demo drop A (pooled)" and "Demo drop B (numbered)" to now+5 and now+20 min. Run it with `docker compose exec api node dist/db/demo-drops.js`.
+- **Pool:** `pg` Pool `max: 20`. All SQL is parameterized with explicit casts (`$1::uuid`, `$2::int[]`).
+
+**Definition of Done:**
+
+- [ ] On a fresh volume, the api start log shows migrations applied and seed done. On a second start, both are skipped.
+- [ ] `SELECT count(*)` gives 3 games and 140–160 offers, with each state (upcoming, live, sold out, ended) present at seed time and both stock types present.
+- [ ] A direct `UPDATE offers SET reserved = stock + 1` fails with a check violation (test asserts SQLSTATE `23514`). Setting a unit `free` with a non-null `reservation_id` also fails.
+- [ ] `DECISIONS.md` has decisions 1 and 7, each with options, choice and trade-off.
+- [ ] Verify: `docker compose run --rm --build test npm run test -w apps/api -- test/schema.int.test.ts`
+
+### Task 3: Clock, auth, roles, verify hooks
+
+**Objective:**
+- Add the injected clock: system time plus a VERIFY_MODE-only offset stored in `app_settings`, so every API instance agrees.
+- Add login and logout with an opaque session cookie, a session guard and an admin role guard.
+- Add the admin-only test hooks the proof tests need: bulk player creation and clock set or advance.
+
+**Files:**
+
+- Create: `apps/api/src/clock/clock.service.ts`, `apps/api/src/clock/clock.module.ts`, `apps/api/test/support/fake-clock.ts`
+- Create: `apps/api/src/auth/auth.controller.ts`, `apps/api/src/auth/auth.service.ts`, `apps/api/src/auth/session.guard.ts`, `apps/api/src/auth/roles.guard.ts`, `apps/api/src/auth/current-user.decorator.ts`
+- Create: `apps/api/src/verify/verify.controller.ts` (`POST /admin/test/players`, `GET|PUT /admin/test/clock`, `POST /admin/test/clock/advance`)
+- Test: `apps/api/test/auth.int.test.ts`
+
+**Key Decisions / Notes:**
+
+- **Clock:**
+  - `ClockService.now(): Promise<Date>` returns system time plus `app_settings.clock_offset_ms`. The offset is read only when `VERIFY_MODE=true`, otherwise it is 0 with no DB read.
+  - `ClockService.systemNow()` serves transport and security checks (webhook timestamp tolerance, session expiry) and is never shifted.
+  - These are the only reads of the current time in api `src/`. Enforce it with an ESLint `no-restricted-syntax` rule scoped to `apps/api/src/**` except `clock/`. The selectors are `NewExpression[callee.name='Date'][arguments.length=0]` and `CallExpression[callee.object.name='Date'][callee.property.name='now']`, so `new Date(isoString)` parsing stays allowed.
+- **Sessions:**
+  - `POST /auth/login {username,password}` sets cookie `dv_session` (32 random bytes, base64url, httpOnly, SameSite=Lax, Path=/, 12 h). The DB stores `sha256(token)` only.
+  - `POST /auth/logout` deletes the row. `GET /auth/me` returns `{id, username, role}`.
+  - The player identity always comes from the session, never from the request body.
+- **CSRF:** a global guard rejects state-changing requests whose `Content-Type` is not `application/json` (415), together with SameSite=Lax. Written in the security KPI (Task 14).
+- **Guards:** `SessionGuard` returns 401 with no or unknown cookie. `RolesGuard('admin')` on every `/admin/*` controller returns 403 for players.
+- **Verify hooks:** when `VERIFY_MODE` is not `true` they return 404. `POST /admin/test/players {count≤600, prefix}` bulk-inserts players and sessions in one statement and returns `[{username, token}]`. Clock endpoints set or advance the offset (≥0 ms) and return `{now}`.
+
+**Definition of Done:**
+
+- [ ] Correct credentials give 200 and set the cookie. A wrong password gives 401 with a generic message (no "user not found" oracle).
+- [ ] No cookie on `GET /auth/me` gives 401. A player cookie on `GET /admin/test/clock` gives 403. An admin cookie gives 200.
+- [ ] With `VERIFY_MODE=false`, `/admin/test/*` returns 404 even for an admin.
+- [ ] `POST /admin/test/clock/advance {ms: 60000}` makes the next `ClockService.now()` exactly 60 s ahead of system time, within ±1 s.
+- [ ] Verify: `docker compose run --rm --build test npm run test -w apps/api -- test/auth.int.test.ts`
+
+### Task 4: Catalog API with filters, drop state, static cache
+
+**Objective:**
+- Serve `GET /offers` with search plus combinable filters (games multi-select, category, price range, drop state, opening-time range) and pagination.
+- Serve `GET /offers/:id` and `GET /offers/:id/units`.
+- Drop state is computed on the server from the clock, opening and end times and counters. Redis caches only static offer fields.
+- Write decision 6 (caching).
+
+**Files:**
+
+- Create: `apps/api/src/catalog/catalog.controller.ts`, `apps/api/src/catalog/catalog.service.ts`, `apps/api/src/catalog/drop-state.ts`, `apps/api/src/catalog/catalog-cache.ts`, `apps/api/src/catalog/dto.ts`
+- Modify: `DECISIONS.md` (decision 6)
+- Test: `apps/api/test/catalog.int.test.ts`, `apps/api/test/drop-state.test.ts`
+
+**Key Decisions / Notes:**
+
+- **Drop state** is a pure function `dropState(now, opensAt, endsAt, stock, reserved, sold)`:
+  - `ended` when `now >= ends_at`
+  - `upcoming` when `now < opens_at`
+  - `sold_out` when `stock - sold - reserved = 0`, which can return to `live` when holds expire (owner decision)
+  - `live` otherwise
+- **Static cache:** key `catalog:v{version}:{sha1(normalized static filters)}` holds static rows only (id, name, game, category, price, opens_at, ends_at, stock_type, stock), with 60 s TTL. `catalog:version` is incremented by back-office drop creation (Task 9).
+- **Never cached:** reserved, sold, available, state.
+- **Request flow:** static rows (cache or PG) → one `SELECT id, stock, reserved, sold FROM offers WHERE id = ANY($1::uuid[])` → compute state with `ClockService.now()` → apply the state filter → paginate (default 24, max 100).
+- **Redis down:** fall back to PG with a logged warning, without failing the request. Use `ioredis` with `enableOfflineQueue: false` and `maxRetriesPerRequest: 1` (both documented options, so commands fail fast when the connection is not ready), and wrap every cache call in `Promise.race` against a 200 ms timer, so a hung Redis cannot stall the catalog.
+- **Public reads:** `GET /offers`, `GET /offers/:id` and `GET /offers/:id/units` are public. The session is optional and used only for `mine`.
+- **Filter validation:** class-validator DTO with `whitelist` and `forbidNonWhitelisted`. Games are a uuid list ≤10, category is an enum, prices are ints ≥0 with min ≤ max, ranges are ISO datetimes with from ≤ to, `q` is ≤100 chars matched with `ILIKE` and `%`/`_` escaped.
+- **Responses:** every response includes `serverNow` (ISO), so the UI can align countdowns.
+- **Units:** `GET /offers/:id/units?from=1&to=500` returns `[{serial, state: free|reserved|sold, mine}]`. `mine` is true only when the optional session owns the holding reservation. The serial window is ≤500.
+
+**Definition of Done:**
+
+- [ ] Each filter alone and all combined return exactly the matching seeded offers (test asserts IDs against a direct SQL query).
+- [ ] State boundaries: at `now = opens_at` the state is `live`. At `now = opens_at − 1 ms` it is `upcoming`. At `now = ends_at` it is `ended`.
+- [ ] With the cache warm, reserving units in SQL directly and then calling `GET /offers` shows the new `available` and `state` immediately.
+- [ ] With Redis unreachable (the test builds the cache with `REDIS_URL` pointing at a closed port), `GET /offers` still returns 200 with correct results.
+- [ ] Verify: `docker compose run --rm --build test npm run test -w apps/api -- test/catalog.int.test.ts test/drop-state.test.ts`
+
+### Task 5: Inventory, reservations, limits, expiry
+
+**Objective:**
+- Build `InventoryService`, the only stock writer, and the reservation flow: pooled quantity, chosen serials, or "any available", optionally as a gift to a recipient player ID.
+- Reservations are all-or-nothing. They honor opening and end time, a 1–10 quantity, available stock, and the offer's per-recipient limit under parallel requests.
+- Holds expire after a configurable TTL (default 7 min), released exactly once by a lazy expire-before-reserve and by a multi-worker-safe sweeper.
+- Write decisions 2 and 3.
+
+**Files:**
+
+- Create: `apps/api/src/inventory/inventory.service.ts`, `apps/api/src/inventory/inventory.module.ts`
+- Create: `apps/api/src/reservations/reservations.controller.ts`, `apps/api/src/reservations/reservations.service.ts`, `apps/api/src/reservations/expiry.sweeper.ts`, `apps/api/src/reservations/dto.ts`, `apps/api/src/db/tx.ts`
+- Modify: `DECISIONS.md` (decisions 2 and 3, the quantity maximum of 10, the lock order)
+- Test: `apps/api/test/reservations.int.test.ts`
+
+**Key Decisions / Notes:**
+
+- **`InventoryService` API** (every method takes the open transaction client and `now`):
+  - `holdPooled`
+  - `holdSerials`
+  - `holdAny`
+  - `release(reservation)`
+  - `sell(reservation)`
+  - `createStock(offer)`, used by Task 9
+- **Pooled hold:** `UPDATE offers SET reserved = reserved + $n WHERE id = $id AND opens_at <= $now AND ends_at > $now AND stock - sold - reserved >= $n RETURNING id`. Zero rows means the code reads the offer to pick the error code: `DROP_NOT_OPEN`, `DROP_ENDED` or `INSUFFICIENT_STOCK`.
+- **Numbered hold:** the same offers update first, then:
+  - Chosen serials: `UPDATE units SET status='reserved', reservation_id=$r WHERE offer_id=$o AND serial = ANY($s::int[]) AND status='free'`. A rowCount different from the serial count throws, so the whole transaction rolls back (all-or-nothing).
+  - Any available: `… WHERE id IN (SELECT id FROM units WHERE offer_id=$o AND status='free' ORDER BY serial LIMIT $n FOR UPDATE SKIP LOCKED)`.
+- **Per-recipient limit:** `SELECT pg_advisory_xact_lock(hashtextextended($recipient || ':' || $offer, 0))`, then sum the quantity of the recipient's reservations on the offer with `status='confirmed' OR (status='active' AND expires_at > $now)`. Reject with `LIMIT_EXCEEDED` if `sum + n > offers.per_player_limit`. The limit is read from the row, never hard-coded.
+  - Gifts count toward `recipient_id`. The recipient must exist and have role `player`, otherwise 404 `RECIPIENT_NOT_FOUND`.
+- **Reserve transaction order:**
+  1. advisory lock
+  2. insert reservation (`expires_at = now + TTL`, TTL from env `RESERVATION_TTL_SECONDS`, default 420)
+  3. offers
+  4. units
+- **Holds after ends_at:** a hold made before `ends_at` keeps its full TTL (owner decision).
+- **Expiry:** one transaction per reservation: `SELECT … FROM reservations WHERE status='active' AND expires_at <= $now [AND offer_id=$o] ORDER BY expires_at LIMIT 1 FOR UPDATE SKIP LOCKED`, then `UPDATE reservations SET status='expired' WHERE id=$id AND status='active'`, then `inventory.release`.
+  - The lazy path runs for the target offer before each reserve, in its own transaction.
+  - The sweeper runs every `SWEEP_INTERVAL_MS` (default 5000) through `setInterval` started in `onModuleInit` and cleared in `onModuleDestroy`.
+- **Errors:** 409 with a JSON code (`DROP_NOT_OPEN`, `DROP_ENDED`, `INSUFFICIENT_STOCK`, `SERIAL_TAKEN`, `LIMIT_EXCEEDED`) and 400 for validation. Raw DB errors are never exposed.
+- **Endpoints:** `GET /reservations/:id` (buyer only), returning `{status, expiresAt, serverNow, serials}`, and `GET /me/reservations?offerId=` (active ones).
+
+**Definition of Done:**
+
+- [ ] 100 concurrent pooled reserves of 1 on stock 10 give exactly 10 successes, and the counters end at `reserved=10, sold=0`. Run 3× in the test with a fresh offer each time.
+- [ ] 20 concurrent reserves of serial #7 give 1 success. 20 concurrent reserves by one player against limit 2 give at most 2 units held. A gift reserve for a recipient already holding the limit is rejected while the buyer can still reserve for themselves.
+- [ ] A multi-serial request with one taken serial leaves every requested serial and the counters unchanged.
+- [ ] Boundaries with FakeClock: reserve at `opens_at` succeeds, at `opens_at − 1 ms` gives `DROP_NOT_OPEN`, at `ends_at` gives `DROP_ENDED`. A hold is still active at `expires_at − 1 ms` and is released at `expires_at`.
+- [ ] Two sweepers plus a lazy expiry running concurrently over 50 due holds release each exactly once (final `reserved` is correct and never negative).
+- [ ] `GET /reservations/:id` by a session that is not the buyer gets 404 and the body contains no reservation data (no serials, no expiry). The buyer gets 200 with `status`, `expiresAt` and `serverNow`.
+- [ ] A gift to an unknown username, or to the admin account, gets 404 `RECIPIENT_NOT_FOUND`, and no reservation row is created and the offer counters are unchanged.
+- [ ] Verify: `docker compose run --rm --build test npm run test -w apps/api -- test/reservations.int.test.ts`
+
+### Task 6: Payment mock provider
+
+**Objective:**
+- Build the fake payment provider as a small `node:http` service:
+  - Create-payment API for the backend.
+  - Hosted pay page with Succeed, Fail and Slow.
+  - HMAC-signed webhook delivery with retries.
+  - A control API that can deliver the same event several times, late, in parallel or out of order. Proof tests and demos use it.
+
+**Files:**
+
+- Create: `apps/payment-mock/src/main.ts`, `apps/payment-mock/src/store.ts`, `apps/payment-mock/src/signing.ts`, `apps/payment-mock/src/deliver.ts`, `apps/payment-mock/src/pay-page.ts`
+- Test: `apps/payment-mock/test/mock.test.ts`
+
+**Key Decisions / Notes:**
+
+- **Routes:**
+  - `POST /payments {paymentId, amountCents, currency, returnUrl}` registers a payment in memory and returns `{payUrl}`. It is idempotent by paymentId.
+  - `GET /pay/:id` returns HTML with three buttons and two chaos checkboxes ("deliver 3×", "send failed after").
+  - `POST /pay/:id/{succeed|fail|slow}` schedules delivery (slow = 15 s delay) and 303-redirects to `returnUrl`.
+  - `POST /control/payments/:id/deliver {events:[{type, repeat?, delayMs?}], parallel?}`. The `/control/*` routes return 404 unless `VERIFY_MODE=true` (set in compose like the api hooks), so the control surface is off by default in code. Even when on, the mock can only send events it signs for payments it registered, and the api still verifies, validates and state-machines every one.
+  - `GET /health`
+- **Event:** `{eventId, paymentId, type: 'payment.succeeded'|'payment.failed', amountCents, currency, occurredAt}`. `eventId` is fixed per (payment, type, spec index), so `repeat` re-sends the identical event (same ID). That is the brief's "same webhook several times".
+- **Signature:** header `DropVault-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256(secret, `${t}.${rawBody}`)>`. The secret comes from `WEBHOOK_SECRET_FILE`. The same scheme is implemented in api Task 7, and the code comments point at each other.
+- **Delivery:** POST to `WEBHOOK_URL` (`http://api:4200/webhooks/payment`). Retry non-2xx 3× with backoff of 1, 2 and 4 s. Log event ID, type and status only.
+- **Storage:** in memory is acceptable for a mock, and a restart loses pending payments. This is noted in the README.
+
+**Definition of Done:**
+
+- [ ] The signature test checks a fixed secret, timestamp and body against a known HMAC hex.
+- [ ] `deliver {events:[{type:'payment.succeeded',repeat:3},{type:'payment.failed'}]}` against a local capture server gives 4 POSTs: 3 with an identical `eventId` and a valid signature, then 1 failed.
+- [ ] With `delayMs`, the order of arrival follows the delays (out-of-order delivery is possible).
+- [ ] Verify: `docker compose run --rm --build test npm run test -w apps/payment-mock`
+
+### Task 7: Checkout, webhooks, payment state machine, orders, receipts
+
+**Objective:**
+- Add checkout (create a payment for an active reservation, then register it with the mock outside any transaction) and the signed webhook endpoint.
+- The webhook endpoint verifies the signature before any write, stores each event idempotently and drives an explicit payment state machine. A confirmed payment sells the held units and creates exactly one order with an unguessable receipt.
+- A success that arrives after expiry becomes `refund_required` and never re-takes stock.
+- Write decisions 4 and 5.
+
+**Files:**
+
+- Create: `apps/api/src/payments/checkout.controller.ts`, `apps/api/src/payments/payments.service.ts`, `apps/api/src/payments/webhook.controller.ts`, `apps/api/src/payments/webhook-signature.ts`, `apps/api/src/payments/payment-state.ts`, `apps/api/src/payments/provider.client.ts`
+- Modify: `apps/api/src/main.ts` (`NestFactory.create(AppModule, { rawBody: true })`), `DECISIONS.md` (decisions 4 and 5)
+- Test: `apps/api/test/payments.int.test.ts`, `apps/api/test/payment-state.test.ts`
+
+**Key Decisions / Notes:**
+
+- **Checkout:** `POST /reservations/:id/checkout`.
+  1. In one transaction: lock the reservation `FOR UPDATE`, require buyer = session user, `status='active'` and `expires_at > now`, then `INSERT payments … ON CONFLICT (reservation_id) DO NOTHING` and read it back. Amount is quantity × price_cents, currency USD.
+  2. After commit: `provider.client` POSTs to the mock with a 5 s timeout and returns `{paymentId, payUrl}`. If the mock fails the response is 502. The payment stays `pending` and the hold just expires.
+- **URLs:** env vars set in compose:
+  - `PAYMENT_PROVIDER_URL=http://payment-mock:4300` (server to server)
+  - `WEB_PUBLIC_URL=http://127.0.0.1:8180`, used for `returnUrl = ${WEB_PUBLIC_URL}/checkout/return?payment=<id>` and claim links
+  - The mock builds `payUrl` from its own `PUBLIC_URL=http://127.0.0.1:4300`.
+- **Webhook:** `POST /webhooks/payment` reads `req.rawBody` (`RawBodyRequest<Request>`).
+  - Verify with `crypto.timingSafeEqual` and a 300 s tolerance against `ClockService.systemNow()`. Missing or bad gives 401 with nothing written.
+  - Then validate the payload. A payment ID that does not exist gives 404 with nothing written.
+- **Webhook transaction:**
+  1. `INSERT INTO webhook_events … ON CONFLICT (event_id) DO NOTHING RETURNING event_id`. Zero rows means `UPDATE … SET delivery_count = delivery_count + 1`, return 200 and stop.
+  2. Lock the reservation `FOR UPDATE`.
+  3. Apply the transition and set `webhook_events.outcome` (`applied|ignored|refund_required|mismatch`).
+- **Transitions** live in the pure function `nextPaymentState(current, event, holdActive)`:
+  - `pending|failed + succeeded`:
+    - hold active (`status='active' AND expires_at > now`) → `succeeded`: `inventory.sell`, insert order, insert receipt.
+    - hold expired or released (an active hold with `expires_at <= now` is expired via `inventory.release` in the same transaction first) → `refund_required`.
+  - `pending + failed` → `failed`. The hold stays until it expires.
+  - `succeeded|refund_required + anything` → ignored (terminal).
+  - Amount or currency mismatch → `mismatch`, state unchanged.
+- **Payment status update:** conditional on the current status, for example `UPDATE payments SET status='succeeded' WHERE id=$1 AND status = ANY('{pending,failed}')`. Orders `UNIQUE(payment_id)` and `UNIQUE(reservation_id)` are the backstop for "at most one order".
+- **Late payment (decision 5):** no stock movement and no refund claimed (the mock has no refund API). The player sees "Payment received after your hold expired; flagged for refund". The back office sees `refund_required`.
+- **Read:** `GET /payments/:id` is for the buyer only and returns `{status, orderId?, receiptId?}`.
+
+**Definition of Done:**
+
+- [ ] The same signed succeeded event 3× (sequential and concurrent), then a failed event, gives 1 order, payment `succeeded`, offer `sold` +n and `reserved` −n, and the event row's `delivery_count=3`.
+- [ ] Two different succeeded event IDs for one payment give 1 order. Failed then succeeded while the hold is active gives 1 order. Failed then succeeded after expiry gives `refund_required` with unchanged counters.
+- [ ] Succeeded at `expires_at` exactly (FakeClock) gives `refund_required`, and the units are released exactly once.
+- [ ] An unsigned body, a tampered body, a wrong secret or a stale timestamp (>300 s) gives 401, and row counts in every table are unchanged.
+- [ ] Racing the expiry sweeper against a succeeded webhook for the same hold 50× gives either 1 order or `refund_required`, never both and never negative counters.
+- [ ] A validly signed event with a new event ID but an `amountCents` or `currency` that differs from the stored payment leaves the payment status and offer counters unchanged, creates no order, and records `webhook_events.outcome = 'mismatch'`.
+- [ ] Hold kept past the drop end (owner decision 6), with FakeClock: reserve at `ends_at − 1 s`, move now past `ends_at` (the offer state is `ended`) but before the hold's `expires_at`. `POST /reservations/:id/checkout` still returns 201, and a succeeded webhook still sells the held units and creates 1 order. A new reserve on the same offer at that time gets `DROP_ENDED`.
+- [ ] Verify: `docker compose run --rm --build test npm run test -w apps/api -- test/payments.int.test.ts test/payment-state.test.ts`
+
+### Task 8: Gifts, claim links, My purchases
+
+**Objective:**
+- Add the read side for players: My purchases (orders where the player is buyer or recipient) and the receipt view. Both are enforced by server-side ownership checks.
+- A confirmed gift creates a single-use, expiring claim token (stored hashed) inside the confirmation transaction. The link is emailed through Mailpit after commit.
+- Only the logged-in recipient can claim it, once (owner decision).
+
+**Files:**
+
+- Create: `apps/api/src/purchases/purchases.controller.ts`, `apps/api/src/purchases/purchases.service.ts`, `apps/api/src/gifts/gifts.controller.ts`, `apps/api/src/gifts/gifts.service.ts`, `apps/api/src/gifts/mailer.ts`
+- Modify: `apps/api/src/payments/payments.service.ts` (create the gift row in the confirm transaction, send mail after commit)
+- Test: `apps/api/test/purchases-gifts.int.test.ts`
+
+**Key Decisions / Notes:**
+
+- **My purchases:** `GET /me/purchases` returns orders `WHERE buyer_id = $me OR recipient_id = $me`, plus `refund_required` payments where `buyer_id = $me`. Each row has `{offer, quantity, serials, createdAt, status, receiptId, giftFrom?, giftTo?}`.
+- **Receipts:** `GET /receipts/:id` returns 404 unless the session user is the buyer or recipient. A 404 rather than 403 means the endpoint leaks nothing to non-owners. The QR payload is the receipt ID itself.
+- **Gift token:**
+  - 32 random bytes, base64url. Store `sha256` only.
+  - `expires_at = now + GIFT_CLAIM_TTL_HOURS` (default 72).
+  - The plain token exists only in memory until the post-commit email.
+  - Email via nodemailer → `mailpit:1025` with a link to `${WEB_PUBLIC_URL}/claim/<token>`. A send failure logs `gift mail failed for order <id>` without the token. The gift is still in the recipient's My purchases. An outbox is written as a pre-production item.
+- **Claim:** `POST /gifts/claim {token}` (session required): `UPDATE gifts SET claimed_at=$now WHERE token_hash=$h AND recipient_id=$me AND claimed_at IS NULL AND expires_at > $now RETURNING order_id`. If that updates nothing, a follow-up read gives:
+  - 404 `GIFT_NOT_FOUND` when the token is unknown or belongs to another recipient
+  - 410 `GIFT_ALREADY_CLAIMED`
+  - 410 `GIFT_EXPIRED`
+
+  A success returns the gift and `receiptId`.
+
+**Definition of Done:**
+
+- [ ] Player B gets 404 on player A's receipt. B's `/me/purchases` contains none of A's orders, unless B is the gift recipient, in which case it shows `giftFrom = A`.
+- [ ] Claim by the recipient gives 200. A second claim gives 410 `GIFT_ALREADY_CLAIMED`. Another player using a valid token gives 404, and the token stays unclaimed. Claiming at `expires_at` (FakeClock) gives 410 `GIFT_EXPIRED`.
+- [ ] After a gift purchase in the running stack, the Mailpit API (`GET 127.0.0.1:58025/api/v1/messages`) shows one message to player2 with a `/claim/` link, and `docker compose logs api` contains no token.
+- [ ] Verify: `docker compose run --rm --build test npm run test -w apps/api -- test/purchases-gifts.int.test.ts`
+
+### Task 9: Back-office API
+
+**Objective:**
+- Add admin-only endpoints to create a drop (offer details, stock type and quantity, price, opening and end time, per-player limit), list drops with live counters, read one drop's stock for polling, and list payments with player, quantity or serials, time, status and full webhook history.
+- Creating a drop invalidates the catalog cache.
+
+**Files:**
+
+- Create: `apps/api/src/admin/admin.controller.ts`, `apps/api/src/admin/admin.service.ts`, `apps/api/src/admin/dto.ts`
+- Modify: `apps/api/src/inventory/inventory.service.ts` (`createStock`: for numbered drops, `INSERT INTO units SELECT … generate_series(1, $n)`)
+- Test: `apps/api/test/admin.int.test.ts`
+
+**Key Decisions / Notes:**
+
+- **Controller:** `@UseGuards(SessionGuard, RolesGuard)` with `@Roles('admin')`.
+- **Create drop:** `POST /admin/drops` validates:
+  - `gameId` exists
+  - name 3–80 chars
+  - category enum
+  - `priceCents` 1–1,000,000
+  - `stockType`
+  - `quantity` 1–100,000 for pooled, 1–10,000 for numbered
+  - `opensAt < endsAt`
+  - `perPlayerLimit` 1–100
+
+  It runs in one transaction: insert offer → `inventory.createStock`, then increment `catalog:version` after commit (a failure is logged, and the TTL backstop covers it).
+- **List:** `GET /admin/drops?state=` returns counters and state.
+- **Stock:** `GET /admin/drops/:id/stock` returns `{stock, available, reserved, sold, state, serverNow}` straight from PG.
+- **Payments:** `GET /admin/payments?offerId=&status=` returns `{paymentId, player, recipient, offer, quantity, serials, createdAt, status, orderId, events:[{eventId, type, deliveryCount, outcome, firstReceivedAt, lastReceivedAt}]}`. A single query aggregates events with `json_agg`, ordered newest first, with limit 200.
+- **Own capability:** the proposed back-office capability (pause or resume a live drop) is written in `DECISIONS.md` only.
+
+**Definition of Done:**
+
+- [ ] A player cookie gives 403 on every `/admin/*` route. No cookie gives 401 (test iterates over the route list).
+- [ ] Creating a numbered drop of 300 gives 300 `units` rows `free`, and the offer appears in `GET /offers` right away (cache invalidated).
+- [ ] Invalid input (ends ≤ opens, limit 0, quantity 0 or above the max) gives 400 with field messages.
+- [ ] After a duplicated webhook delivery, `GET /admin/payments` shows the event with `deliveryCount=3`.
+- [ ] Verify: `docker compose run --rm --build test npm run test -w apps/api -- test/admin.int.test.ts`
+
+### Task 10: Four proof tests and the verify skill
+
+**Objective:**
+- Write the four mandatory proof tests as a black-box suite against the running stack through the public API, the admin verify hooks and the mock control API. It needs no DB access and no webhook secret.
+- Add a summary reporter that prints pass or fail with stock numbers.
+- Add the `verify-dropvault` skill that runs the suite and reports.
+- Each guard is shown to fail without itself in a disposable change.
+
+**Files:**
+
+- Create: `proof/src/client.ts`, `proof/src/report.ts`, `proof/test/1-pooled-no-oversell.proof.test.ts`, `proof/test/2-serial-and-limit.proof.test.ts`, `proof/test/3-webhook-idempotency.proof.test.ts`, `proof/test/4-expiry-controlled-clock.proof.test.ts`, `proof/Dockerfile` (or the `docker/tools.Dockerfile` target)
+- Create: `.claude/skills/verify-dropvault/SKILL.md`
+- Modify: `docker-compose.yml` (`proof` service env `API_URL=http://api:4200`, `MOCK_URL=http://payment-mock:4300`, admin login from env)
+
+**Key Decisions / Notes:**
+
+- **Setup per test:** log in as admin, create its own `[proof]` drop through `POST /admin/drops`, using `opensAt = GET /admin/test/clock now`. Create players with `POST /admin/test/players`.
+- **Proof 1:** pooled stock 50, limit 1, 500 players each run the full flow in parallel (`Promise.all` over 500 async flows: reserve 1 → if 201, check out → trigger `deliver succeeded` on the mock; a 409 ends that flow). This matches the brief's "500 parallel reserve-and-pay attempts". Poll `GET /admin/drops/:id/stock` every 250 ms for up to 30 s until `sold=50`. Assert:
+  - 450 `INSUFFICIENT_STOCK`
+  - 50 payments `succeeded` with 50 orders
+  - `available=0, reserved=0, sold=50`
+- **Proof 2:**
+  - (a) numbered stock 10, 20 players reserve serial #7 in parallel: 1 winner, and after paying #7 is sold once.
+  - (b) pooled stock 100, limit 2, one player sends 20 parallel reserves of 1: ≤2 succeed and `reserved ≤ 2`.
+- **Proof 3:** reserve 1, check out, mock `deliver {events:[{type:succeeded,repeat:3},{type:failed}], parallel:false}`, then wait for 4 deliveries visible in `/admin/payments`. Assert 1 order, status `succeeded`, `sold=1, reserved=0`.
+- **Proof 4:**
+  1. Stock 2, limit 2, player A reserves 2 (`available=0`).
+  2. `POST /admin/test/clock/advance {ms: expiresAt − serverNow + 1000}`.
+  3. Player B reserves 2 and gets 201. A's reservation is `expired`, and stock reads `reserved=2, sold=0`.
+  4. `afterAll` resets the clock offset to 0.
+- **Report:** a custom Vitest reporter prints one line per proof: `PASS|FAIL  proof N  stock=… sold=… reserved=… available=…`.
+- **Skill:** runs `docker compose ps` (stack up?), then `docker compose run --rm --build proof`, and relays the report table verbatim. It never edits code.
+- **Negative check (CLAUDE.md):** in a scratch edit, remove one guard at a time, rebuild the api, run the matching proof and record that it fails. Revert with Edit and re-run green. Record each outcome in the commit message. No `git stash`. Expected failure modes:
+  - **Pooled stock condition** (`stock - sold - reserved >= $n`): the `CHECK` constraint still blocks oversell. Proof 1 must still fail, because its responses become 500/`23514` instead of exactly 450 `INSUFFICIENT_STOCK`, which proves the test watches the guard. Then also drop the `CHECK` in a scratch migration on a throwaway volume (`docker compose -p dvneg …`, `down -v` afterwards) and record the sold count above 50.
+  - **`status='free'` condition:** proof 2a gets more than 1 winner for serial #7. Deterministic: row locks serialize the updates, but each one succeeds.
+  - **Advisory lock:** proof 2b gets more than 2 units. This is a race. Run up to 5 times and record the first failing run.
+
+**Definition of Done:**
+
+- [ ] `docker compose run --rm --build proof` exits 0 three runs in a row, and each run prints 4 PASS lines with stock numbers.
+- [ ] With each guard removed in turn, the matching proof fails (1, 2a, 2b). After restoring, all pass.
+- [ ] The skill file states the commands it runs and the report format. Following it in Claude Code produces the report.
+- [ ] Verify: `docker compose up -d --build && docker compose run --rm --build proof`
+
+### Task 11: Web theme, component layer, shell, login, catalog
+
+**Objective:**
+- Build the React app's own design layer on MUI: a custom theme plus wrapper components in `src/ui`. Pages import only from `src/ui`.
+- Add the app shell with routing and session-aware nav, the login page, and the catalog with search, combinable filters, countdowns and pagination.
+- Include the own `DateTimeRangeFilter`: one popover where both dates are picked on one calendar and both times beside it.
+
+**Files:**
+
+- Create: `apps/web/src/ui/theme.ts`, `apps/web/src/ui/index.ts`, `apps/web/src/ui/Button.tsx`, `apps/web/src/ui/Panel.tsx`, `apps/web/src/ui/StateBadge.tsx`, `apps/web/src/ui/Countdown.tsx`, `apps/web/src/ui/Money.tsx`, `apps/web/src/ui/StatusViews.tsx` (Loading/Empty/Error), `apps/web/src/ui/DateTimeRangeFilter.tsx`
+- Create: `apps/web/src/api/client.ts`, `apps/web/src/api/hooks.ts`, `apps/web/src/app/App.tsx`, `apps/web/src/app/Shell.tsx`, `apps/web/src/app/RequireAuth.tsx`, `apps/web/src/pages/LoginPage.tsx`, `apps/web/src/pages/CatalogPage.tsx`
+- Modify: `eslint.config.mjs` (`no-restricted-imports`: `@mui/*` only inside `apps/web/src/ui/**`, and `@mui/x-date-pickers-pro` banned everywhere)
+
+**Key Decisions / Notes:**
+
+- **Theme:** `createTheme` with its own palette (dark "vault" surfaces, one accent, state colors for upcoming, live, sold out and ended), a system font stack, `shape.borderRadius`, and `components` overrides for Button, Card, Chip, TextField and Dialog. No default MUI blue.
+- **Data fetching:** TanStack Query (`@tanstack/react-query`) handles fetching, refetch after mutation and polling. `client.ts` uses `fetch` with `credentials:'include'` against `/api`, maps JSON error codes to messages, and redirects to login on 401.
+- **Countdown:** takes `targetIso` and `serverNow`, computes skew once (`serverNow − Date.now()` at fetch), ticks with one `setInterval` cleaned up on unmount, and calls `onElapsed` (the catalog refetches the offer when an upcoming drop opens).
+- **DateTimeRangeFilter:**
+  - An MUI `Popover` holds the MIT `DateCalendar` with a custom `slots.day`, built on `PickerDay` in `@mui/x-date-pickers` v9 (`PickersDay` in v8; use what the installed version exports). The day slot paints start, end and in-range.
+  - Click 1 sets the start, click 2 sets the end, and a click before the start restarts.
+  - Two MIT `DigitalClock` lists (From time, To time) sit beside it in the same popover, with Apply and Clear.
+  - It uses `LocalizationProvider` + `AdapterDayjs`. The value is `{from?: ISO, to?: ISO}`. It is keyboard reachable (calendar keyboard nav, Tab to the clocks).
+- **Catalog:** filters sync to URL search params. Search is debounced at 300 ms. The game multi-select uses MUI Autocomplete `multiple` inside `ui`. Price min and max are numeric fields. Cards show state badge, remaining stock and countdown. Loading, empty and error states are handled. Pagination uses the API's page and total.
+
+**Definition of Done:**
+
+- [ ] TS-001 passes in the browser (chrome-devtools MCP), and a screenshot shows the custom theme, not default MUI.
+- [ ] `grep -rn "@mui/" apps/web/src --include=*.tsx | grep -v "src/ui/"` returns nothing, and lint enforces it.
+- [ ] Opening-time filtering in the UI matches `GET /api/offers?opensFrom=…&opensTo=…` for the same range.
+- [ ] Verify: `npm run lint && npm run typecheck -w apps/web && npm run build -w apps/web && docker compose up -d --build web`
+
+### Task 12: Web player flows
+
+**Objective:**
+- Build the offer page with reserve (pooled quantity, the own keyboard-operable `SerialPicker`, "any available", optional "Gift to player ID") and the reservation panel with a server-aligned countdown and expired state.
+- Pay redirects to the mock. The checkout return page polls the authoritative payment status and never confirms optimistically.
+- Add My purchases with the receipt QR dialog and the gift claim page.
+
+**Files:**
+
+- Create: `apps/web/src/ui/SerialPicker.tsx`, `apps/web/src/ui/ReceiptQr.tsx`
+- Create: `apps/web/src/pages/OfferPage.tsx`, `apps/web/src/pages/CheckoutReturnPage.tsx`, `apps/web/src/pages/PurchasesPage.tsx`, `apps/web/src/pages/ClaimGiftPage.tsx`
+- Modify: `apps/web/src/api/hooks.ts`, `apps/web/src/app/App.tsx` (routes)
+
+**Key Decisions / Notes:**
+
+- **SerialPicker:** `role="grid"` with rows of 20 and cells as `role="gridcell"` buttons with a roving `tabIndex`.
+  - Keys: arrows move, Home and End jump, Space or Enter toggles, PageUp and PageDown change the 500-serial window.
+  - Cell states: free, reserved by others, reserved by me, sold, selected. Each has a visual style plus an `aria-label` (`Serial 7, reserved by you`).
+  - Selection is capped at `min(10, limit remaining)`. A legend is included.
+- **Reserve:** the button is disabled while the request is pending (prevents duplicate submits) and while the drop is not live. After success or error, invalidate the offer, units and reservation queries (authoritative refresh). Server error codes map to inline messages.
+- **Reservation panel:** shows the countdown to `expiresAt`. At 0 it refetches the reservation, shows "Hold expired — units returned to stock" and disables Pay. Pay calls `POST /api/reservations/:id/checkout`, then `window.location.assign(payUrl)`.
+- **CheckoutReturnPage:** polls `GET /api/payments/:id` every 1.5 s until `succeeded | failed | refund_required`, then stops (cleanup on unmount). Each status has its own message. It never trusts query params for status.
+- **Receipts and claims:** `ReceiptQr` uses `qrcode.react` (`QRCodeSVG`) with value = receipt ID. `ClaimGiftPage` requires login (redirect with return path), then `POST /api/gifts/claim` once. It shows the gift and QR, or the not-found, already-used or expired message.
+
+**Definition of Done:**
+
+- [ ] TS-002, TS-003, TS-004, TS-005 and TS-006 pass in the browser.
+- [ ] The SerialPicker is fully operable without a mouse (TS-003 step 1 done with the keyboard only), and the a11y snapshot shows grid roles and labels.
+- [ ] Double-clicking Reserve sends one request (DevTools network shows a single POST).
+- [ ] Verify: `npm run lint && npm run typecheck -w apps/web && npm run build -w apps/web && docker compose up -d --build web`
+
+### Task 13: Web back office
+
+**Objective:**
+- Build the admin pages: create a drop (all fields from brief 2.6), a drops list with live stock that polls every 2 s while the drop is live, and an orders and payments list showing player, quantity or serials, time, payment status and expandable webhook history.
+- Players see "No access". The server enforces it regardless.
+
+**Files:**
+
+- Create: `apps/web/src/pages/admin/AdminDropsPage.tsx`, `apps/web/src/pages/admin/CreateDropDialog.tsx`, `apps/web/src/pages/admin/AdminPaymentsPage.tsx`, `apps/web/src/app/RequireAdmin.tsx`
+- Modify: `apps/web/src/app/App.tsx`, `apps/web/src/app/Shell.tsx` (admin nav only for role admin)
+
+**Key Decisions / Notes:**
+
+- **Polling:** live stock uses `refetchInterval: (data) => data?.state === 'live' || data?.state === 'sold_out' ? 2000 : false`. Polling stops for upcoming or ended drops and when the page unmounts.
+- **Create form:** opening and end time use the MIT single `DateTimePicker` (separate fields are allowed here; the one-control rule applies only to the catalog filter). The form validates client-side as a convenience. Server 400 field messages are shown per field.
+- **Payments list:** a table with collapsible rows for the webhook events (eventId, type, delivery count, outcome, first and last received). `refund_required` rows are highlighted.
+
+**Definition of Done:**
+
+- [ ] TS-007 passes in the browser, including live stock updating within about 2 s without a reload.
+- [ ] As player1, `/admin` shows "No access", and `fetch('/api/admin/drops')` returns 403.
+- [ ] Verify: `npm run lint && npm run typecheck -w apps/web && npm run build -w apps/web && docker compose up -d --build web`
+
+### Task 14: Docs and final verification
+
+**Objective:**
+- Complete `DECISIONS.md`:
+  - all seven decisions checked against the code
+  - written KPIs: caching, latency targets and threats, security baseline plus pre-production list, own KPI "no stuck holds"
+  - half-page scale write-up (300,000 players in 10 s, 10,000 units: what breaks first, what to change, which AWS services)
+  - the proposed back-office capability
+  - the AI workflow section, including one real case where Claude was wrong and how it was caught
+- Finish `README.md`: what it is, two-command setup, test logins, tests, what was cut, "no scoring criteria were seen".
+- Prove a clean clone runs in under 10 minutes.
+
+**Files:**
+
+- Modify: `DECISIONS.md`, `README.md`, `AI_LOG.md`
+
+**Key Decisions / Notes:**
+
+- **Claude-was-wrong example:** taken only from a real event recorded during Tasks 1–13 (commit messages, `AI_LOG.md`, review findings). Never invented. Human review and automated review are described separately.
+- **Scale write-up:** what breaks first is the hot `offers` row lock and the Postgres connection count at drop opening, followed by catalog read load. Changes:
+  - CloudFront static catalog
+  - per-drop admission queue (SQS or a waiting room)
+  - Redis pre-decrement as a gate, with PG still authoritative
+  - stock sharded into N sub-rows per offer
+  - RDS Proxy
+  - ECS Fargate autoscaling
+  - Aurora PostgreSQL
+  - ElastiCache
+- **Clean-clone check:** `git clone` into a temp directory, `docker compose -p dvclean up -d --build` on alternative ports via an override file (`docker-compose.clean.yml`, not committed if only for this check). Time it. Run `docker compose -p dvclean run --rm --build proof`, then tear down with `down -v`.
+
+**Definition of Done:**
+
+- [ ] Every claim in `DECISIONS.md` that names a mechanism (constraint, lock, SQL condition, TTL, cache key) is matched to a file:line during review, and none is contradicted.
+- [ ] A clean clone reaches healthy services in under 10 min, timed and recorded in the README.
+- [ ] The full API suite, lint, typecheck and build all pass. The proof suite passes 3× in a row.
+- [ ] Verify: `npm run lint && npm run typecheck && npm run build && docker compose run --rm --build test && docker compose run --rm --build proof`
